@@ -1,61 +1,64 @@
 require 'sequenceserver/job'
 
 module SequenceServer
-  # Removes expired jobs in a background thread.
-  #
-  # Job lifetime is provided in minutes. It can be zero in which case jobs will
-  # be deleted as soon as they are done, or it can be Infinity in which case
-  # jobs will never be deleted. Default is to delete finished jobs after 7 days.
+  # Bucket lifecycle is authoritative. Local age/job_lifetime never determines
+  # deletion: only a valid committed marker and its explicit expiry do.
   class JobRemover
-    DEFAULT_JOB_LIFETIME = 43_200 # minutes (i.e., 30 days)
+    DEFAULT_JOB_LIFETIME = 43_200
 
-    def initialize(job_lifetime)
-      @job_lifetime = job_lifetime || DEFAULT_JOB_LIFETIME
-      return if @job_lifetime == 'Infinity' || @job_lifetime == Float::INFINITY
+    def initialize(_job_lifetime = nil, interval: 60, start_thread: true)
+      unless interval.is_a?(Numeric) && interval.finite? && interval.positive?
+        raise ArgumentError, 'invalid cleanup interval'
+      end
 
-      @job_lifetime = Integer(@job_lifetime) * 60
-      spawn_cleanup
+      @interval = interval
+      spawn_cleanup if start_thread
     end
 
     extend Forwardable
     def_delegators SequenceServer, :logger
 
+    def cleanup(now: Time.now)
+      deleted = 0
+      Job.all.each do |candidate|
+        begin
+          Consistency.store.with_job(candidate.id, timeout: 0) do
+            job = Job.fetch(candidate.id)
+            next unless job && job.done?
+
+            marker = Consistency.store.read_json(
+              File.join(job.dir, Consistency::COMMITTED_FILE), kind: :committed
+            )
+            next unless marker['job_id'] == job.id
+            expiry = Consistency.timestamp!(marker['expires_at'], nullable: true)
+            next unless expiry && expiry <= now
+
+            Job.delete(job.id)
+            deleted += 1
+          end
+        rescue Consistency::Error, SystemCallError, IOError, Psych::Exception
+          # Busy, malformed or incomplete metadata is retention, never expiry.
+          next
+        end
+      end
+      deleted
+    end
+
     private
 
     def spawn_cleanup
-      Thread.new do
+      @thread = Thread.new do
         loop do
-          now = Time.now
-          finished_jobs = Job.all.select(&:done?)
-
-          # Cleanup finished jobs that have lived a lifetime.
-          expired_jobs = finished_jobs.select do |job|
-            (job.completed_at + @job_lifetime) <= now
+          begin
+            count = cleanup
+            logger.info("JobRemover: deleted #{count} expired jobs.") if count.positive?
+          rescue StandardError
+            # Never log YAML/private records or an exception carrying query data.
+            logger.warn('JobRemover: cleanup deferred; metadata needs review.')
           end
-          expired_jobs.each { |job| Job.delete job.id }
-          logger.info "#{logid}: deleted #{expired_jobs.count} old jobs." unless expired_jobs.empty?
-
-          # Decide when to cleanup next.
-          remaining_jobs = finished_jobs - expired_jobs
-          oldest_time = remaining_jobs.map(&:completed_at).min
-          @next_cleanup = if oldest_time && now < (oldest_time + @job_lifetime)
-                            (oldest_time + @job_lifetime) - now
-                          else
-                            @job_lifetime
-                          end
-
-          # Sleep till next cleanup.
-          sleep @next_cleanup.ceil
-        rescue StandardError => e
-          logger.fatal("#{logid}: #{e.inspect}\n#{e.backtrace.join("\n")}")
-          Thread.exit
+          sleep @interval
         end
       end
-    end
-
-    # Identifier for logs emitted by JobRemover.
-    def logid
-      @logid ||= self.class.name.split('::').last
     end
   end
 end
