@@ -1,86 +1,39 @@
-describe 'Sharing results on cloud', type: :feature, js: true do
+describe 'Private local results', type: :feature, js: true do
   include CapybaraHelpers
   before :all do
-    SequenceServer.init(
-      database_dir: "#{__dir__}/../database/v5",
-      cloud_share_url: 'http://localhost:3000/v1/shared-job'
-    )
+    # A legacy setting must not re-enable removed sharing behavior.
+    SequenceServer.init(database_dir: "#{__dir__}/../database/v5",
+                        cloud_share_url: 'http://localhost:3000/v1/shared-job')
   end
 
-  let(:protein_query) do
-    File.read File.join(__dir__, '..', 'sequences', 'protein_query.fa')
+  let(:protein_query) { File.read File.join(__dir__, '..', 'sequences', 'protein_query.fa') }
+  let(:protein_databases) { ['Sinvicta 2-2-3 prot subset'] }
+
+  it 'keeps the local copy link and exposes no cloud or email export controls' do
+    perform_search(query: protein_query, databases: protein_databases)
+    expect(page).to have_css('#copyURL')
+    expect(page).not_to have_button('Share to cloud')
+    expect(page).not_to have_css('#sendEmail')
+    expect(page).not_to have_css('a[href^="mailto:"]')
   end
 
-  let(:protein_databases) do
-    [
-      'Sinvicta 2-2-3 prot subset',
-      '2020-11 Swiss-Prot insecta'
-    ]
+  it 'loads all report resources from this server' do
+    perform_search(query: protein_query, databases: protein_databases)
+    external = page.evaluate_script(<<~JS)
+      performance.getEntriesByType('resource').map(entry => entry.name)
+        .filter(name => new URL(name, location.href).origin !== location.origin)
+    JS
+    expect(external).to eq([])
   end
 
-  it 'Allows sharing results to cloud' do
-    perform_search(query: protein_query,
-                   databases: protein_databases.values_at(0))
-
-    click_on 'Share to cloud'
-
-    within '.dialog-content' do
-      fill_in 'email', with: 'example@sequenceserver.com'
-      expect(page).to have_selector('button:disabled', text: 'Submit')
-
-      check 'tosCheckbox'
-      expect(page).to have_selector('button:enabled', text: 'Submit')
-    end
-  end
-
-  context 'when successful' do
-    before do
-      allow(RestClient).to receive(:post).and_return(
-        double(body: { shareable_url: 'http://share.sequenceserver.com/mock-id' }.to_json,
-               headers: { 'Content-Type' => 'application/json' })
-      )
-    end
-
-    it 'generates a URL and allows copying it' do
-      perform_search(query: protein_query,
-                     databases: protein_databases.values_at(0))
-
-      click_on 'Share to cloud'
-
-      within '.dialog-content' do
-        fill_in 'email', with: 'example@sequenceserver.com'
-        check 'tosCheckbox'
-        click_on 'Submit'
-
-        expect(page).to have_field('shareableUrl', with: 'http://share.sequenceserver.com/mock-id')
-        click_on 'Copy to Clipboard'
-
-        expect(page).to have_button('Copied!')
-      end
-    end
-  end
-
-  context 'when the request fails' do
-    before do
-      allow(RestClient).to receive(:post).and_return(
-        double(body: { errors: ['An example error has occured'] }.to_json,
-               headers: { 'Content-Type' => 'application/json' }, code: 422)
-      )
-    end
-
-    it 'generates a URL and allows copying it' do
-      perform_search(query: protein_query,
-                     databases: protein_databases.values_at(0))
-
-      click_on 'Share to cloud'
-
-      within '.dialog-content' do
-        fill_in 'email', with: 'example@sequenceserver.com'
-        check 'tosCheckbox'
-        click_on 'Submit'
-
-        expect(page).to have_content('An example error has occured')
-      end
-    end
+  it 'returns 404 for the removed cloud upload route with a valid CSRF token' do
+    perform_search(query: protein_query, databases: protein_databases)
+    status = page.evaluate_async_script(<<~JS)
+      const done = arguments[0];
+      const body = new URLSearchParams({_csrf: document.querySelector('meta[name="_csrf"]').content});
+      fetch('cloud_share', {method: 'POST', body, credentials: 'same-origin'})
+        .then(response => done(response.status), () => done(-1));
+    JS
+    expect(status).to eq(404)
   end
 end

@@ -114,7 +114,7 @@ describe 'Search and results', type: :feature, js: true do
 
     fill_in('sequence', with: protein_query)
     nucleotide_databases.each { |db| check db }
-    fill_in('advanced', with: '-evalue 0.01 -num_alignments 1')
+    fill_in('advanced', with: '-evalue 0.01 -max_target_seqs 1')
     click_button('method')
     expect(page).to have_content('Query')
 
@@ -129,8 +129,8 @@ describe 'Search and results', type: :feature, js: true do
     uncheck(protein_databases.first)
 
     check(nucleotide_databases.first)
-    expect(page).to have_field('advanced', with: '-evalue 0.01 -num_alignments 1')
-    expect(page).to have_checked_field('predefinedOption', with: '-evalue 0.01 -num_alignments 1')
+    expect(page).to have_field('advanced', with: '-evalue 0.01 -max_target_seqs 1')
+    expect(page).to have_checked_field('predefinedOption', with: '-evalue 0.01 -max_target_seqs 1')
 
   end
 
@@ -299,17 +299,10 @@ describe 'Search and results', type: :feature, js: true do
     expect(clip_text).to eq(page.current_url)
   end
 
-  it 'can send the URL by email' do
-    # Do a BLASTP search. protein_query refers to the first two sequence in
-    # protein_databases[0], so the top hits are the query sequences themselves.
-    perform_search(query: protein_query,
-                   databases: protein_databases.values_at(0))
-
-    # Checks for mailto, URL and databases used in the message.
-    href = page.find('#sendEmail')['href']
-    expect(href).to include('mailto:?subject=SequenceServer%20BLASTP%20analysis')
-    expect(href).to include(page.current_url)
-    expect(href).to include(protein_databases.values_at(0).join && '%20')
+  it 'does not offer email export of private report or database details' do
+    perform_search(query: protein_query, databases: protein_databases.values_at(0))
+    expect(page).not_to have_css('#sendEmail')
+    expect(page).not_to have_css('a[href^="mailto:"]')
   end
 
   it 'can show hit sequences in a modal' do
