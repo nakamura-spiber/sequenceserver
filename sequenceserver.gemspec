@@ -41,7 +41,7 @@ Gem::Specification.new do |s|
   # gem
   s.files         = Dir['{bin,lib,public,views}/**/*'] +
                     %w[config.ru COPYRIGHT.txt LICENSE]
-  s.executables   = ['sequenceserver']
+  s.executables   = ['sequenceserver', 'sequenceserver-mark-unfinished']
   s.require_paths = ['lib']
 
   # post install information
