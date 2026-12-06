@@ -1,9 +1,16 @@
 require 'rackup/handler/webrick'
+require 'sequenceserver/access_log'
 
 module SequenceServer
   # Simple wrapper around WEBrick and Rack::Handler::WEBrick to host
   # SequenceServer standalone.
   class Server
+    class LoggedHTTPServer < WEBrick::HTTPServer
+      def access_log(_config, request, response)
+        SequenceServer::AccessLog.write($stdout, request, response)
+      end
+    end
+
     class << self
       def run(*args)
         new(*args).start
@@ -21,7 +28,7 @@ module SequenceServer
     # privilege.
     def start
       setup_signal_handlers
-      @server = WEBrick::HTTPServer.new(options)
+      @server = LoggedHTTPServer.new(options)
       @server.mount '/', Rackup::Handler::WEBrick, app
       @server.start
     end
@@ -40,8 +47,8 @@ module SequenceServer
         StartCallback:    proc { app.on_start },
         StopCallback:     proc { app.on_stop  },
         OutputBufferSize: 5,
-        AccessLog:        [[logdev, WEBrick::AccessLog::COMMON_LOG_FORMAT]],
-        Logger:           WEBrick::Log.new(logdev)
+        AccessLog:        [],
+        Logger:           WEBrick::Log.new('/dev/null')
       }
     end
     # rubocop:enable Metrics/AbcSize
