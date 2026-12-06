@@ -10,6 +10,18 @@ module SequenceServer
       Database.clear
     end
 
+    it 'prints startup addresses without a reverse DNS lookup' do
+      allow(SequenceServer).to receive(:server_url).and_return('http://127.0.0.1:4567')
+      allow(SequenceServer).to receive(:ip_address).and_return('192.0.2.1')
+      allow(SequenceServer).to receive(:config).and_return(port: 4567)
+      allow(SequenceServer).to receive(:open_in_browser)
+      expect(SequenceServer).not_to receive(:hostname)
+      expect(Resolv).not_to receive(:getname)
+      expect { SequenceServer.on_start }.to output(
+        a_string_including('SequenceServer is ready.', 'http://192.0.2.1:4567')
+      ).to_stdout
+    end
+
     # bin, if set, should be a _directory_ that exists
     it 'raises appropriate error if bin incorrectly set' do
       # Raise if bin dir is not a directory.

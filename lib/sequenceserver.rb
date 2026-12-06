@@ -142,7 +142,6 @@ module SequenceServer
         puts '   To share your setup, try one of the following addresses. These'
         puts '   may only work within your home, office, or university network.'
         puts "     -  http://#{ip_address}:#{config[:port]}"
-        puts "     -  http://#{hostname}:#{config[:port]}" if hostname
         puts '   To share your setup with anyone in the world, ask your IT team'
         puts '   for a public IP address or consider the SequenceServer cloud'
         puts '   hosting service: https://sequenceserver.com/cloud'
