@@ -24,12 +24,30 @@ module SequenceServer
     let(:report) { BLAST::Report.new(job) }
     let(:keys_to_ignore) { %w[querydb submitted_at imported_xml seqserv_version cloud_sharing_enabled] }
 
+    it 'refuses to regenerate a legacy archive without original release metadata' do
+      expect(SequenceServer).not_to receive(:sys)
+      expect { BLAST::Formatter.new(job, 'xml') }
+        .to raise_error(ArtifactAccess::Unavailable)
+    end
+
     describe "#to_json" do
-      it "returns a JSON representation of the job" do
+      it "returns a JSON representation of the job from the saved formatter outputs" do
+        # This fixture predates the current database release. Test serialization
+        # using its original outputs, never by regenerating the old archive.
+        expect(SequenceServer).not_to receive(:sys)
+        allow(BLAST::Formatter).to receive(:run) do |_job, type|
+          filename = { 'xml' => 'sequenceserver-xml_report.xml',
+                       'custom_tsv' => 'sequenceserver-custom_tsv_report.tsv' }.fetch(type)
+          path = File.join(job.dir, 'expected_outputs', filename)
+          double(filepath: path, read_file: File.read(path), size: File.size(path))
+        end
         actual_report = JSON.parse(report.to_json).reject { |k, _| keys_to_ignore.include?(k) }
         expected_report = JSON.parse(File.read(File.join(job.dir, 'expected_outputs/frontend.json'))).reject { |k, _| keys_to_ignore.include?(k) }
 
-        actual_report.each do |k, v|
+        # The retained XML is 2.14.1; the separately retained frontend JSON
+        # says 2.16.0. Version must describe the XML actually being parsed.
+        expect(actual_report.fetch('program_version')).to eq('BLASTN 2.14.1+')
+        actual_report.reject { |key, _| key == 'program_version' }.each do |k, v|
           expect(v).to eq(expected_report[k])
         end
       end

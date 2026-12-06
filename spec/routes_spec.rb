@@ -108,7 +108,7 @@ module SequenceServer
         job = Job.fetch(jid)
         job.should_not be_nil
         job.imported_xml_file.should be_nil
-        job.command.should include("-num_threads #{SequenceServer.config[:num_threads]}")
+        expect(job.command.each_cons(2).to_a).to include(["-num_threads", SequenceServer.config[:num_threads].to_s])
         job.command.should_not include('extra')
       end
     end
@@ -127,37 +127,33 @@ module SequenceServer
         )
       end
 
-      it 'returns 422 if no sequence_ids are provided' do
+      it 'requires a saved job identity instead of accepting arbitrary database ids' do
         post '/get_sequence', {
           '_csrf' => @csrf_token,
-          'sequence_ids' => "",
+          'sequence_ids' => 'contig1',
           'database_ids' => Database.first.id.to_s
         }
-
-        expect(last_response.status).to eq(422)
-        expect(last_response.body).to include('No sequence ids provided')
+        expect(last_response.status).to eq(404)
       end
 
-      it 'returns 422 if no database_ids are provided' do
+      it 'rejects unknown job identities before any sequence lookup' do
+        expect(Sequence::Retriever).not_to receive(:new)
         post '/get_sequence', {
           '_csrf' => @csrf_token,
-          'sequence_ids' => "contig1",
-          'database_ids' => ""
+          'job_id' => '00000000-0000-4000-8000-000000000099',
+          'sequence_ids' => "invalid_sequence_id';sleep 30;"
         }
-
-        expect(last_response.status).to eq(422)
-        expect(last_response.body).to include('No database ids provided')
+        expect(last_response.status).to eq(404)
       end
 
-      it 'does not allow invalid sequence ids' do
+      it 'does not evaluate shell-looking sequence ids on a queued job' do
+        expect(Sequence::Retriever).not_to receive(:new)
         post '/get_sequence', {
           '_csrf' => @csrf_token,
-          'sequence_ids' => "invalid_sequence_id';sleep 30;",
-          'database_ids' => Database.first.id.to_s
+          'job_id' => job.id,
+          'sequence_ids' => "invalid_sequence_id';sleep 30;"
         }
-
-        expect(last_response.status).to eq(422)
-        expect(last_response.body).to include('Invalid sequence id(s): invalid_sequence_id')
+        expect(last_response.status).to eq(409)
       end
     end
   end
