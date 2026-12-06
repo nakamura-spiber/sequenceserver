@@ -209,6 +209,7 @@ module SequenceServer
         end
 
         @batch_file.unlink
+        normalize_requested_sequences!
         extend(IO) && write if in_file
       end
 
@@ -255,33 +256,32 @@ module SequenceServer
         end
       end
 
-      # rubocop:disable Metrics/MethodLength
+      def normalize_requested_sequences!
+        @sequences = sequence_ids.uniq.map do |requested|
+          exact = @sequences.select { |sequence|
+            [sequence.id, sequence.seqid, sequence.accession, sequence.gi].compact
+              .include?(requested.sub(/\Alcl\|/, ''))
+          }
+          if exact.empty?
+            requested_tokens = requested.split('|') - %w[gi gb ref sp tr lcl gnl emb dbj pir prf]
+            exact = @sequences.select { |sequence|
+              ([sequence.accession, sequence.gi].compact & requested_tokens).any?
+            }
+          end
+          if exact.empty? || exact.map(&:value).uniq.length != 1
+            raise InputError, 'One or more requested sequences are unavailable or ambiguous.'
+          end
+          original = exact.first
+          normalized = Sequence.new(nil, requested, original.accession, original.title, original.value)
+          # Native parsing removes lcl| for alias matching, but saved artifacts
+          # must retain the exact identifier the report and selection API use.
+          normalized.seqid = requested
+          normalized
+        end
+      end
+
       def error_msgs
-        return [] if sequences.length == sequence_ids.length
-
-        [
-          ['ERROR: incorrect number of sequences found.',
-           <<~MSG
-             You requested #{sequence_ids.length} sequence(s) with the following
-             identifiers:
-               #{sequence_ids.join(', ')}
-             from the following databases:
-               #{database_titles.join(', ')}
-             but we found #{sequences.length} sequence(s).
-
-             This is likley due to a problem with how databases are formatted.
-             Please share this text with the person managing this website.
-
-             If you are the admin and are confident that your databases are
-             correctly formatted, you have likely encountered a weird bug.
-             In this case, please raise an issue at:
-             https://github.com/wurmlab/sequenceserver/issues
-
-             If any sequences were retrieved, you can find them below
-             (but some may be incorrect, so be careful!)
-           MSG
-          ]
-        ]
+        []
       end
       # rubocop:enable Metrics/MethodLength
     end

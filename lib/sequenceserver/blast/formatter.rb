@@ -1,3 +1,5 @@
+require 'tempfile'
+require 'sequenceserver/artifact_access'
 require 'forwardable'
 
 module SequenceServer
@@ -19,6 +21,7 @@ module SequenceServer
         @job = job
         @type = type
 
+        raise InputError, 'Unsupported report format' unless OUTFMT.key?(type)
         @format, @mime, @specifiers = OUTFMT[type]
         run
       end
@@ -30,7 +33,7 @@ module SequenceServer
       end
 
       def size
-        File.size(filepath)
+        @ready_size || File.size(filepath)
       end
 
       def filename
@@ -38,7 +41,14 @@ module SequenceServer
       end
 
       def read_file
-        File.read(filepath)
+        if @ready_file
+          @ready_file.rewind
+          @ready_file.read
+        else
+          File.read(filepath)
+        end
+      ensure
+        @ready_file.close if @ready_file && !@ready_file.closed?
       end
 
       private
@@ -46,17 +56,33 @@ module SequenceServer
       attr_reader :job, :type
 
       def run
-        return if File.exist?(filepath)
+        Consistency.store.with_job(job.id) do
+          job.raise!
+          if (record = ArtifactAccess.readiness(job))
+            @ready_file = ArtifactAccess.open_ready(job, record, type)
+            @ready_size = @ready_file.size
+            @filepath = File.join(job.dir, record['artifacts'].fetch(type).fetch('path'))
+            return
+          end
+          ArtifactAccess.ensure_generation!(job)
+          return if File.exist?(filepath)
 
-        command = "blast_formatter -archive '#{job.stdout}'" \
-          " -outfmt '#{format} #{specifiers}'"
-        sys(command, path: config[:bin], dir: DOTDIR, stdout: filepath)
-      rescue CommandFailed => e
-        # Mostly we will never get here: empty archive file,
-        # file permissions, broken BLAST binaries, etc. will
-        # have been caught before reaching here.
-        raise SystemError, e.stderr
+          temp = Tempfile.new(['.format-', '.tmp'], job.dir)
+          begin
+            command = ['blast_formatter', '-archive', job.stdout,
+                       '-outfmt', [format, specifiers].compact.join(' ')]
+            sys(command, path: config[:bin], dir: DOTDIR, stdout: temp.path)
+            File.open(temp.path, File::RDONLY) { |file| file.fsync }
+            File.rename(temp.path, filepath)
+            File.open(job.dir, File::RDONLY) { |directory| directory.fsync }
+          ensure
+            temp.close!
+          end
+        end
+      rescue CommandFailed
+        raise SystemError, 'Report generation failed.'
       end
+
     end
   end
 end
