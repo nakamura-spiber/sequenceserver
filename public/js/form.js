@@ -23,7 +23,8 @@ export class Form extends Component {
             preDefinedOpts: {},
             tree: {},
             residuesInQuerySequence: 0,
-            blastMethod: ''
+            blastMethod: '',
+            submissionError: ''
         };
         this.useTreeWidget = this.useTreeWidget.bind(this);
         this.determineBlastMethods = this.determineBlastMethods.bind(this);
@@ -128,26 +129,46 @@ export class Form extends Component {
     handleFormSubmission(evt) {
         evt.preventDefault();
         const form = this.formRef.current;
-
-        document.getElementById('overlay').style.display = 'block';
+        const overlay = document.getElementById('overlay');
+        this.setState({ submissionError: '' });
+        overlay.style.display = 'block';
 
         const formData = new FormData(form);
         formData.append('method', this.button.current.state.methods[0]);
 
-        fetch(window.location.href, {
+        return fetch(window.location.href, {
             method: 'POST',
+            headers: { Accept: 'application/json' },
             body: formData
-        }).then(res => {
-            //remove overlay when form is submitted
-            document.getElementById('overlay').style.display = 'none';
-            // redirect
+        }).then(async res => {
             if (res.redirected && res.url) {
-                // setTimeout is needed here as a workaround because safari doesnt allow async calling of window.open
-                // so setTimeout makes the method get called on the main thread.
+                // Keep the existing Safari-compatible successful redirect behavior.
                 setTimeout(() => {
                     window.open(res.url, $('#toggleNewTab').is(':checked') ? '_blank' : '_self');
                 }, 0);
+                return;
             }
+
+            let message = 'Search submission could not be confirmed. Check existing results before trying again.';
+            if (res.status === 503) {
+                message = 'The search environment is not accepting searches. Your search was not submitted.';
+                try {
+                    const error = await res.json();
+                    if (error && typeof error.message === 'string' && error.message.trim()) {
+                        message = error.message;
+                    }
+                } catch (_) {
+                    // A non-JSON 503 still gets the fixed admission message, never HTML.
+                }
+            }
+            this.setState({ submissionError: message });
+        }).catch(() => {
+            // A lost response cannot establish whether the POST created a job.
+            this.setState({
+                submissionError: 'Unable to confirm whether your search was submitted. Check existing results before trying again.'
+            });
+        }).finally(() => {
+            overlay.style.display = 'none';
         });
     }
 
@@ -241,6 +262,11 @@ export class Form extends Component {
 
                 <form id="blast" ref={this.formRef} onSubmit={this.handleFormSubmission}>
                     <input type="hidden" name="_csrf" value={document.querySelector('meta[name="_csrf"]').content} />
+                    {this.state.submissionError ? (
+                        <div role="alert" className="px-4 py-2 my-2 border rounded">
+                            {this.state.submissionError}
+                        </div>
+                    ) : null}
                     <div className="px-4">
                         <SearchQueryWidget ref={this.query} onSequenceTypeChanged={this.handleSequenceTypeChanged} onSequenceChanged={this.handleSequenceChanged}/>
 
