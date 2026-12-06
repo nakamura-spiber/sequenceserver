@@ -166,7 +166,7 @@ module SequenceServer
         end
 
         it 'should include num_threads in the command' do
-          expect(job.command).to include('-num_threads 4')
+          expect(job.command.each_cons(2)).to include(['-num_threads', '4'])
         end
       end
 
@@ -179,7 +179,7 @@ module SequenceServer
 
         it 'should include default num_threads in the command' do
           default_threads = SequenceServer.config[:num_threads]
-          expect(job.command).to include("-num_threads #{default_threads}")
+          expect(job.command.each_cons(2)).to include(['-num_threads', default_threads.to_s])
         end
       end
 
@@ -198,12 +198,11 @@ module SequenceServer
         let(:job) { Job.create(@params_without_threads.merge(num_threads: '2')) }
 
         it 'should be accepted' do
-          expect(job.command).to include('-num_threads 2')
+          expect(job.command.each_cons(2)).to include(['-num_threads', '2'])
         end
       end
 
-      # num_threads is interpolated unquoted into the shell command, so
-      # anything other than a positive integer must be rejected up front.
+      # Thread counts are validated before constructing the argument vector.
       context 'when num_threads is not a positive integer' do
         it 'should raise InputError' do
           ['4 extra', '4;true', '0', '-1', 'four'].each do |value|
@@ -246,8 +245,8 @@ module SequenceServer
         end
 
         it 'should include advanced options in the command' do
-          expect(job.command).to include('-evalue 1e-10')
-          expect(job.command).to include('-max_target_seqs 5')
+          expect(job.command.each_cons(2)).to include(['-evalue', '1e-10'])
+          expect(job.command.each_cons(2)).to include(['-max_target_seqs', '5'])
         end
       end
     end

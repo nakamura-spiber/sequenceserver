@@ -1,12 +1,32 @@
 require 'sequenceserver/job'
 require 'sequenceserver/zip_file_generator'
 require 'sequenceserver/blast/error'
+require 'sequenceserver/blast/option_policy'
+require 'sequenceserver/consistency'
+require 'digest'
+require 'time'
 
 module SequenceServer
   # BLAST module.
   module BLAST
     # Extends SequenceServer::Job to describe a BLAST job.
     class Job < Job
+      # Validate all request-controlled inputs before the admission transaction.
+      def self.validate_params!(params)
+        allocate.send(:validate, params)
+        params
+      end
+
+      def production_submission
+        {
+          'schema_version' => 2, 'job_id' => id,
+          'submitted_at' => submitted_at.utc.iso8601(6), 'program' => @method,
+          'databases' => Consistency.store.database_uses(@databases.map(&:name)),
+          'origin' => 'production', 'query_sha256' => Digest::SHA256.hexdigest(@query),
+          'parameters' => @search_parameters
+        }
+      end
+
       def initialize(params)
         if params.key?(:xml)
           super do
@@ -26,8 +46,9 @@ module SequenceServer
             @qfile     = store('query.fa', params[:sequence])
             @databases = Database[params[:databases]]
             @advanced  = params[:advanced].to_s.strip
+            @search_parameters = OptionPolicy.parse(@method, @advanced)
             @num_threads = params[:num_threads] || config[:num_threads]
-            @options = @advanced + defaults
+            @options = @search_parameters + ['-outfmt', '11 qcovs qcovhsp']
             # The following params are for analytics only
             @query_length = calculate_query_size
             @number_of_query_sequences = calculate_number_of_sequences
@@ -62,9 +83,8 @@ module SequenceServer
       # Returns the command that will be executed. Job super class takes care
       # of actual execution.
       def command
-        "#{method} -db '#{databases.map(&:name).join(' ')}'" \
-                     " -query '#{qfile}' #{options}" \
-                     " -num_threads #{@num_threads || config[:num_threads]}"
+        [method, '-db', databases.map(&:name).join(' '), '-query', qfile] +
+          options + ['-num_threads', (@num_threads || config[:num_threads]).to_s]
       end
 
       def raise!
@@ -114,6 +134,7 @@ module SequenceServer
         validate_method params[:method]
         validate_sequences params[:sequence]
         validate_databases params[:databases]
+        @validation_program = params[:method]
         validate_options params[:advanced]
         validate_num_threads params[:num_threads]
       end
@@ -148,17 +169,10 @@ module SequenceServer
       #
       # Raise InputError if an error has occurred.
       def validate_options(options)
-        return true if !options || (options.is_a?(String) &&
-                                    options.strip.empty?)
-
-        fail InputError, 'Invalid characters detected in options.' unless allowed_chars.match(options)
-
-        if disallowed_options.match(options)
-          failedopt = Regexp.last_match[0]
-          fail InputError, "Option \"#{failedopt}\" is prohibited."
-        end
-
+        OptionPolicy.parse(@validation_program, options.to_s)
         true
+      rescue OptionPolicy::InvalidOption => error
+        raise InputError, error.message
       end
 
       # num_threads is interpolated unquoted into the shell command, so it

@@ -1,3 +1,4 @@
+require 'sequenceserver/blast/option_policy'
 require 'yaml'
 require 'forwardable'
 
@@ -19,6 +20,8 @@ module SequenceServer
       end
 
       @data = defaults.deep_merge @data
+      validate_presets!
+
 
       return unless @upgraded
 
@@ -91,6 +94,18 @@ module SequenceServer
       file && File.exist?(file) && File.file?(file)
     end
 
+    def validate_presets!
+      @data.fetch(:options).each do |program, presets|
+        presets.each_value do |preset|
+          attributes = preset[:attributes] || preset['attributes']
+          unless attributes.is_a?(Array) && attributes.all? { |v| v.is_a?(String) }
+            raise BLAST::OptionPolicy::InvalidOption, 'Invalid preset attributes'
+          end
+          BLAST::OptionPolicy.parse(program.to_s, attributes.join(' '))
+        end
+      end
+    end
+
     # Default configuration data.
     def defaults
       @defaults ||= {
@@ -133,7 +148,7 @@ module SequenceServer
         num_jobs: 1,
         job_lifetime: 43_200,
         # Set cloud_share_url to 'disabled' to disable the cloud sharing feature
-        cloud_share_url: 'https://share.sequenceserver.com/api/v1/shared-job',
+        cloud_share_url: 'disabled',
         # Warn in the UI before rendering results larger than this value
         large_result_warning_threshold: 250 * 1024 * 1024,
         optimistic: false # Faster, but does not perform DB compatibility checks
