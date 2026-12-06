@@ -225,6 +225,7 @@ module SequenceServer
         nil
       end
       unless current == expected
+        mkdir_p(File.dirname(path), mode: 0o700)
         Consistency.store.atomic_json(path, expected, kind: :state)
       end
     end

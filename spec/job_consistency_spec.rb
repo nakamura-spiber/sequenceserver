@@ -342,6 +342,28 @@ ACDEFGHIKLMNPQRSTVWY' } }
     expect(SequenceServer::MarkUnfinished.run([job.id], stderr: output)).to eq(1)
     expect(output.string).not_to include('synthetic-private-canary')
   end
+  it 'repairs a finished legacy job without a metadata directory and leaves its YAML unchanged' do
+    allow(SequenceServer).to receive(:config).and_return(bin: nil, num_threads: 1, num_jobs: 1)
+    job = job_class.new(params)
+    allow(job).to receive(:sys).and_return(['', ''])
+    job.run
+    yaml_path = File.join(job.dir, 'job.yaml')
+    yaml_before = File.binread(yaml_path)
+    FileUtils.remove_entry(File.join(job.dir, '.blast'))
+
+    expect(SequenceServer::MarkUnfinished.run([job.id], stderr: StringIO.new)).to eq(0)
+    expect(File.binread(yaml_path)).to eq(yaml_before)
+    expect(state(job)['state']).to eq('finished')
+    expect(state(job)['exit_status']).to eq(0)
+    expect(File.stat(File.join(job.dir, '.blast')).mode & 0o777).to eq(0o700)
+    state_path = File.join(job.dir, contract::STATE_FILE)
+    before = File.stat(state_path)
+    expect(SequenceServer::MarkUnfinished.run([job.id], stderr: StringIO.new)).to eq(0)
+    expect(File.stat(state_path).ino).to eq(before.ino)
+    expect(File.stat(state_path).mtime).to eq(before.mtime)
+    expect(File.binread(yaml_path)).to eq(yaml_before)
+  end
+
   it 'repairs state after a crash between finished YAML and state publication without altering the outcome' do
     allow(SequenceServer).to receive(:config).and_return(bin: nil, num_threads: 1, num_jobs: 1)
     job = SequenceServer::Job.create(params)
