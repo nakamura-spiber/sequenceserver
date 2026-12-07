@@ -19,6 +19,7 @@ module SequenceServer
     STATE_FILE = '.blast/state.json'
     ARTIFACTS_FILE = '.blast/artifacts.json'
     COMMITTED_FILE = '.blast/committed.json'
+    INITIAL_RECOVERY_FILE = '.blast/initial-recovery.json'
     REQUIRED_REPORTS = %w[json xml std_tsv full_tsv pairwise matched_fasta].freeze
     PROGRAMS = %w[blastp blastx blastn tblastn tblastx].freeze
     MAX_RECORD_BYTES = 1024 * 1024
@@ -302,6 +303,30 @@ module SequenceServer
         record
       end
 
+      def validate_initial_recovery(record)
+        shape!(record, %w[schema_version job_id snapshot restored_yaml_sha256 marked_at])
+        uuid!(record['job_id'])
+        sha!(record['restored_yaml_sha256'])
+        timestamp!(record['marked_at'])
+        snapshot = record['snapshot']
+        shape!(snapshot, %w[schema_version name generation sha256 size])
+        sha!(snapshot['sha256'])
+        prefix = "jobs/#{record['job_id']}/snapshots/"
+        unless snapshot['name'].is_a?(String) && snapshot['name'].start_with?(prefix)
+          raise InvalidRecord, 'invalid recovery source'
+        end
+        tail = snapshot['name'].delete_prefix(prefix).split('/', -1)
+        unless tail.size == 2 && tail[1] == 'snapshot.json'
+          raise InvalidRecord, 'invalid recovery source'
+        end
+        uuid!(tail[0])
+        unless snapshot['generation'].is_a?(Integer) && snapshot['generation'].positive? &&
+               snapshot['size'].is_a?(Integer) && snapshot['size'] >= 0
+          raise InvalidRecord, 'invalid recovery source'
+        end
+        record
+      end
+
       def validate(record, kind)
         case kind.to_sym
         when :session_map then validate_session_map(record)
@@ -309,6 +334,7 @@ module SequenceServer
         when :state then validate_state(record)
         when :readiness then validate_readiness(record)
         when :committed then validate_committed(record)
+        when :initial_recovery then validate_initial_recovery(record)
         else raise InvalidRecord, 'unknown record kind'
         end
       end

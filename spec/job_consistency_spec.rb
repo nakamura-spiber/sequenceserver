@@ -342,6 +342,81 @@ ACDEFGHIKLMNPQRSTVWY' } }
     expect(SequenceServer::MarkUnfinished.run([job.id], stderr: output)).to eq(1)
     expect(output.string).not_to include('synthetic-private-canary')
   end
+  def initial_recovery(job, marked_at: '2027-01-01T00:00:00Z')
+    record = {
+      'schema_version' => 1, 'job_id' => job.id,
+      'snapshot' => { 'schema_version' => 1,
+        'name' => "jobs/#{job.id}/snapshots/00000000-0000-4000-8000-000000000003/snapshot.json",
+        'generation' => 3, 'size' => 100, 'sha256' => 'a' * 64 },
+      'restored_yaml_sha256' => Digest::SHA256.file(File.join(job.dir, 'job.yaml')).hexdigest,
+      'marked_at' => marked_at
+    }
+    @store.atomic_json(File.join(job.dir, contract::INITIAL_RECOVERY_FILE), record,
+                       kind: :initial_recovery)
+    record
+  end
+
+  [nil, 0].each do |previous_exit|
+    it "recovers explicit initial-only exit #{previous_exit.inspect} at a stable marking time" do
+      job = create
+      job.send(:done!, previous_exit) unless previous_exit.nil?
+      initial_recovery(job)
+      query = File.binread(File.join(job.dir, 'query.fa'))
+      submission = File.binread(File.join(job.dir, contract::SUBMISSION_FILE))
+      args = ['--initial-snapshots', job.id]
+      expect(SequenceServer::MarkUnfinished.run(args, stderr: StringIO.new)).to eq(0)
+      recovered = SequenceServer::Job.fetch(job.id)
+      expect(recovered.exitstatus).to eq(1)
+      expect(recovered.completed_at).to eq(Time.utc(2027, 1, 1))
+      yaml = File.binread(File.join(job.dir, 'job.yaml'))
+      expect(SequenceServer::MarkUnfinished.run(args, stderr: StringIO.new)).to eq(0)
+      expect(File.binread(File.join(job.dir, 'job.yaml'))).to eq(yaml)
+      expect(File.binread(File.join(job.dir, 'query.fa'))).to eq(query)
+      expect(File.binread(File.join(job.dir, contract::SUBMISSION_FILE))).to eq(submission)
+      expect(state(job)['exit_status']).to eq(1)
+    end
+  end
+
+  it 'repairs recovery state after YAML publication fails before run-state publication' do
+    job = create
+    job.send(:done!, 0)
+    initial_recovery(job)
+    injected = false
+    allow(@store).to receive(:atomic_json).and_wrap_original do |original, path, record, **keywords|
+      if keywords[:kind] == :state && record['exit_status'] == 1 && !injected
+        injected = true
+        raise IOError, 'private injected interruption'
+      end
+      original.call(path, record, **keywords)
+    end
+    args = ['--initial-snapshots', job.id]
+    output = StringIO.new
+    expect(SequenceServer::MarkUnfinished.run(args, stderr: output)).to eq(1)
+    expect(output.string).not_to include('private injected interruption')
+    yaml = File.binread(File.join(job.dir, 'job.yaml'))
+    expect(SequenceServer::MarkUnfinished.run(args, stderr: StringIO.new)).to eq(0)
+    expect(File.binread(File.join(job.dir, 'job.yaml'))).to eq(yaml)
+    expect(state(job)['exit_status']).to eq(1)
+    expect(SequenceServer::Job.fetch(job.id).completed_at).to eq(Time.utc(2027, 1, 1))
+  end
+
+  it 'refuses a changed restored YAML or an ordinary committed final job' do
+    job = create
+    job.send(:done!, 0)
+    initial_recovery(job)
+    yaml_path = File.join(job.dir, 'job.yaml')
+    File.open(yaml_path, 'a') { |file| file.write("\n# changed\n") }
+    before = File.binread(yaml_path)
+    expect(SequenceServer::MarkUnfinished.run(['--initial-snapshots', job.id],
+                                             stderr: StringIO.new)).to eq(1)
+    expect(File.binread(yaml_path)).to eq(before)
+    initial_recovery(job)
+    commit(job)
+    expect(SequenceServer::MarkUnfinished.run(['--initial-snapshots', job.id],
+                                             stderr: StringIO.new)).to eq(1)
+    expect(File.binread(yaml_path)).to eq(before)
+  end
+
   it 'repairs a finished legacy job without a metadata directory and leaves its YAML unchanged' do
     allow(SequenceServer).to receive(:config).and_return(bin: nil, num_threads: 1, num_jobs: 1)
     job = job_class.new(params)

@@ -198,6 +198,39 @@ module SequenceServer
       self
     end
 
+    # Explicit startup-only recovery, authorized by the verified restore report.
+    # The default marker continues protecting ordinary finished/legacy jobs.
+    def recover_initial_snapshot!
+      Consistency.store.with_job(id) do
+        context = Consistency.store.read_json(
+          File.join(dir, Consistency::INITIAL_RECOVERY_FILE), kind: :initial_recovery)
+        unless context.fetch('job_id') == id &&
+               !File.exist?(File.join(dir, Consistency::COMMITTED_FILE))
+          raise Consistency::InvalidRecord, 'invalid initial recovery context'
+        end
+        persisted = self.class.fetch(id)
+        raise Consistency::InvalidRecord, 'missing restored job' unless persisted
+
+        marked_at = Time.iso8601(context.fetch('marked_at'))
+        actual_hash = File.open(persisted.send(:yfile), File::RDONLY | File::NOFOLLOW) do |file|
+          raise Consistency::InvalidRecord, 'invalid restored job' unless file.stat.file?
+
+          Digest::SHA256.hexdigest(file.read)
+        end
+        if actual_hash == context.fetch('restored_yaml_sha256')
+          persisted.instance_variable_set(:@completed_at, marked_at)
+          persisted.instance_variable_set(:@exitstatus, 1)
+          persisted.send(:save)
+        elsif persisted.exitstatus == 1 && persisted.completed_at == marked_at
+          # YAML was replaced before a crash or the previous response was lost.
+          persisted.send(:repair_run_state)
+        else
+          raise Consistency::InvalidRecord, 'restored job changed before recovery'
+        end
+      end
+      self
+    end
+
     private
 
     def save

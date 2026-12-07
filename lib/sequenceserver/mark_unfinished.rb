@@ -6,6 +6,8 @@ module SequenceServer
   # before this tool is called; this tool only updates locked job metadata.
   module MarkUnfinished
     def self.run(ids, stderr: $stderr)
+      initial = ids.first == '--initial-snapshots'
+      ids = ids.drop(1) if initial
       if ids.empty?
         stderr.puts('At least one job id is required.')
         return 1
@@ -19,7 +21,7 @@ module SequenceServer
             job = Job.fetch(id)
             raise Consistency::InvalidRecord, 'job unavailable' unless job
 
-            job.mark_unfinished!
+            initial ? job.recover_initial_snapshot! : job.mark_unfinished!
           end
         rescue StandardError
           stderr.puts('Unable to mark an unfinished job; metadata or lock needs review.')
