@@ -42,7 +42,7 @@ RSpec.describe 'Job queue failure handling' do
     expect { error.raise! }.to raise_error(SequenceServer::SystemError)
   end
 
-  it 'settles a running job if the lock becomes available during the recovery wait' do
+  it 'preserves a successful tool exit when the completion lock opens during recovery' do
     lock_path = File.join(store.lock_root, "#{job.id}.lock")
     File.open(lock_path, File::RDWR) do |holder|
       allow(job).to receive(:sys) { holder.flock(File::LOCK_EX) }
@@ -55,9 +55,31 @@ RSpec.describe 'Job queue failure handling' do
       expect(store).to(receive(:sleep).once { holder.flock(File::LOCK_UN) })
       saved = run_queue
       expect(saved.started_at).not_to be_nil
-      expect(saved.exitstatus).to eq(1)
+      expect(saved.exitstatus).to eq(0)
       state = store.read_json(File.join(job.dir, SequenceServer::Consistency::STATE_FILE), kind: :state)
-      expect(state).to include('state' => 'finished', 'exit_status' => 1)
+      expect(state).to include('state' => 'finished', 'exit_status' => 0)
+    end
+  end
+
+  [0, 6].each do |status|
+    it "preserves tool exit #{status} when the first terminal YAML write fails" do
+      expect(job).to receive(:sys).once do
+        fail SequenceServer::CommandFailed, status unless status.zero?
+      end
+      interrupted = false
+      allow(store).to receive(:atomic_write).and_wrap_original do |original, path, bytes|
+        if !interrupted && path.end_with?('/job.yaml') && job.done?
+          interrupted = true
+          fail IOError, 'private fixture'
+        end
+        original.call(path, bytes)
+      end
+
+      saved = run_queue
+      expect(interrupted).to be(true)
+      expect(saved.exitstatus).to eq(status)
+      state = store.read_json(File.join(job.dir, SequenceServer::Consistency::STATE_FILE), kind: :state)
+      expect(state).to include('state' => 'finished', 'exit_status' => status)
     end
   end
 

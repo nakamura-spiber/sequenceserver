@@ -103,9 +103,12 @@ module SequenceServer
 
       def enqueue(job)
         pool.queue do
-          job.run
+          # Keep the tool outcome local to this attempt. The in-memory job
+          # may already look finished even if publishing its YAML failed.
+          tool_status = nil
+          job.run { |status| tool_status = status }
         rescue StandardError
-          recover_worker_failure(job)
+          recover_worker_failure(job, tool_status)
         end
         job
       end
@@ -123,8 +126,8 @@ module SequenceServer
 
       # Give the lock holder a full recovery window to finish. Re-read the
       # durable outcome in case only the final state.json write failed.
-      def recover_worker_failure(job)
-        job.mark_unfinished!
+      def recover_worker_failure(job, tool_status)
+        job.mark_unfinished!(status: tool_status || 1)
         SequenceServer.logger.warn('A job raised an exception. Its saved outcome has been reconciled.')
       rescue StandardError
         SequenceServer.logger.warn('A job could not be updated and needs recovery.')
@@ -204,10 +207,9 @@ module SequenceServer
         @started_at = Time.now
         save
       end
-      sys(command, path: config[:bin], stdout: stdout, stderr: stderr)
-      done!
-    rescue CommandFailed => error
-      done! error.exitstatus
+      status = run_command
+      yield status if block_given?
+      done!(status)
     end
 
     def done?
@@ -231,18 +233,26 @@ module SequenceServer
       contexts && contexts[object_id] || File.join(self.class.root, id)
     end
 
-    # Used by the startup marker, never changes stderr or a finished job.
-    def mark_unfinished!(timeout: 30)
+    # At startup an interrupted job defaults to failure. A live worker can
+    # supply the actual exit status, but a durable outcome always takes priority.
+    def mark_unfinished!(timeout: 30, status: 1)
       Consistency.store.with_job(id, timeout: timeout) do
         persisted = self.class.fetch(id)
         raise Consistency::InvalidRecord, 'missing persisted job' unless persisted
 
-        persisted.done? ? persisted.send(:repair_run_state) : persisted.send(:done!, 1)
+        persisted.done? ? persisted.send(:repair_run_state) : persisted.send(:done!, status)
       end
       self
     end
 
     private
+
+    def run_command
+      sys(command, path: config[:bin], stdout: stdout, stderr: stderr)
+      0
+    rescue CommandFailed => e
+      e.exitstatus
+    end
 
     def save
       Consistency.store.with_job(id) do
