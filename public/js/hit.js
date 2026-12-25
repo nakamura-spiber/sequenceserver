@@ -78,12 +78,12 @@ export default class extends Component {
     viewSequenceLink() {
         var sequenceIDs = encodeURIComponent(this.sequenceID());
         var databaseIDs = encodeURIComponent(this.databaseIDs());
-        return `get_sequence/?sequence_ids=${sequenceIDs}&database_ids=${databaseIDs}`;
+        return `get_sequence/?job_id=${encodeURIComponent(this.props.jobId)}&sequence_ids=${sequenceIDs}`;
     }
 
     downloadFASTA(_event) {
         var sequenceIDs = [this.sequenceID()];
-        downloadFASTA(sequenceIDs, this.databaseIDs());
+        downloadFASTA(sequenceIDs, this.databaseIDs(), this.props.jobId);
     }
 
     // Event-handler for exporting alignments.

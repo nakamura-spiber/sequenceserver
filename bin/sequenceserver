@@ -119,6 +119,10 @@ begin
        'Port to run SequenceServer on',
        argument: true
 
+    on 'job_mode=',
+       'Job handling: standalone (default) or managed (external worker)',
+       argument: true
+
     on 'o', 'optimistic=',
        'Optimistic mode does not perform database compatibility checks, which can be faster. ' \
        'Only use this if you format FASTAs with "sequenceserver -make-blast-databases"',

@@ -1,7 +1,6 @@
 require 'json'
 require 'tilt/erb'
 require 'sinatra/base'
-require 'rest-client'
 
 require 'sequenceserver/job'
 require 'sequenceserver/blast'
@@ -9,6 +8,11 @@ require 'sequenceserver/blast/tasks'
 require 'sequenceserver/report'
 require 'sequenceserver/database'
 require 'sequenceserver/sequence'
+require 'sequenceserver/sequence_routes'
+require 'sequenceserver/artifact_access'
+require 'sequenceserver/matched_fasta'
+require 'sequenceserver/report_routes'
+require 'sequenceserver/cloud_share'
 require 'rack/csrf'
 
 module SequenceServer
@@ -26,7 +30,7 @@ module SequenceServer
 
       # Make it a policy to dump to 'rack.errors' any exception raised by the
       # app.
-      enable :dump_errors
+      disable :dump_errors
 
       # We don't want Sinatra do setup any loggers for us. We will use our own.
       set :logging, nil
@@ -44,8 +48,8 @@ module SequenceServer
     # http://www.sinatrarb.com/intro.html#Mime%20Types
     configure do
       mime_type :fasta, 'text/fasta'
-      mime_type :xml,   'text/xml'
-      mime_type :tsv,   'text/tsv'
+      mime_type :fa, 'text/fasta'
+      mime_type :asn, 'application/octet-stream'
     end
 
     configure do
@@ -68,7 +72,7 @@ module SequenceServer
         secret: ENV.fetch('SESSION_SECRET') { SecureRandom.alphanumeric(64) }
       )
 
-      use Rack::Csrf, raise: true, skip: ['POST:/cloud_share'] unless ENV['SKIP_CSRF_PROTECTION'] == 'true'
+      use Rack::Csrf, raise: true unless ENV['SKIP_CSRF_PROTECTION'] == 'true'
     end
 
     unless ENV['SEQUENCE_SERVER_COMPRESS_RESPONSES'] == 'false'
@@ -76,10 +80,6 @@ module SequenceServer
       use Rack::Deflater
     end
 
-    # For any request that hits the app,  log incoming params at debug level.
-    before do
-      logger.debug params
-    end
 
     # Set JSON content type for JSON endpoints.
     before '*.json' do
@@ -128,15 +128,14 @@ module SequenceServer
       job = Job.fetch(jid)
       halt 404, { error: 'Job not found' }.to_json if job.nil?
       halt 202 unless job.done?
-
-      report = BLAST::Report.new(job)
-      halt 202 unless report.done?
-
-      if display_large_result_warning?(report.xml_file_size)
-        halt 200, large_result_warning_payload(jid).to_json
+      begin
+        Consistency.store.with_job(job.id, timeout: 0) do
+          job.raise!
+          report_json(job)
+        end
+      rescue Consistency::LockTimeout
+        halt 202
       end
-
-      report.to_json
     end
 
     # Returns base HTML. Rest happens client-side: polling for and rendering
@@ -147,111 +146,42 @@ module SequenceServer
 
       erb :report, layout: settings.layout
     end
-    # @params sequence_ids: whitespace separated list of sequence ids to
-    # retrieve
-    # @params database_ids: whitespace separated list of database ids to
-    # retrieve the sequence from.
-    # @params download: whether to return raw response or initiate file
-    # download
-    #
-    # Use whitespace to separate entries in sequence_ids (all other chars exist
-    # in identifiers) and retreival_databases (we don't allow whitespace in a
-    # database's name, so it's safe).
-    get '/get_sequence/' do
-      sequence_ids = params[:sequence_ids].to_s.split(',').uniq
-      database_ids = params[:database_ids].to_s.split(',')
-      if sequence_ids.empty?
-        status 422
-        return { error: 'No sequence ids provided' }.to_json
-      end
 
-      if database_ids.empty?
-        status 422
-        return { error: 'No database ids provided' }.to_json
-      end
-      sequences = Sequence::Retriever.new(sequence_ids, database_ids)
-      sequences.to_json
+    helpers SequenceRoutes
+
+    get '/get_sequence/' do
+      content_type :json
+      sequence_response
     end
 
     post '/get_sequence' do
-      sequence_ids = params['sequence_ids'].to_s.split(',').uniq
-      database_ids = params['database_ids'].to_s.split(',')
-
-      if sequence_ids.empty?
-        status 422
-        return 'No sequence ids provided'
-      end
-
-      if database_ids.empty?
-        status 422
-        return 'No database ids provided'
-      end
-
-      sequences = Sequence::Retriever.new(sequence_ids, database_ids, true)
-      send_file(sequences.file.path,
-                type: sequences.mime,
-                filename: sequences.filename)
+      sequence_response
     end
 
     # Download BLAST report in various formats.
     get '/download/:jid.:type' do |jid, type|
-      job = Job.fetch(jid)
-      halt 404, { error: 'Job not found' }.to_json if job.nil?
-      out = BLAST::Formatter.new(job, type)
-      halt 404, { error: 'File not found"' }.to_json unless File.exist?(out.filepath)
-      send_file out.filepath, filename: out.filename, type: out.mime
+      halt 404, { error: 'Unsupported report type' }.to_json unless downloadable_report?(type)
+      job = finished_job(jid)
+      Consistency.store.with_job(job.id, timeout: 30) do
+        job.raise!
+        download_report(job, type)
+      end
     end
+
+    helpers CloudShare
 
     post '/cloud_share' do
       content_type :json
-      request_params = JSON.parse(request.body.read)
-      job = Job.fetch(request_params['job_id'])
-      halt 404, { error: 'Job not found' }.to_json if job.nil?
+      share_report
+    end
 
-      unless job.done?
-        status 422
-        { errors: ["Job #{request_params['job_id']} is not finished yet."] }.to_json
-      end
+    error Consistency::AdmissionClosed do
+      unavailable_response('Search environment unavailable',
+                           'The search environment is not accepting searches. Your search was not submitted.')
+    end
 
-      unless SequenceServer.config[:cloud_share_url]
-        status 503
-        { errors: ['Sorry, cloud sharing is not enabled on this server.'] }.to_json
-      end
-
-      begin
-        job.as_archived_file do |archived_job_file|
-          cloud_share_response = RestClient.post(
-            SequenceServer.config[:cloud_share_url],
-            {
-              shared_job: {
-                sender: {
-                  email: request_params['sender_email']
-                },
-                archived_job_file: archived_job_file,
-                original_job_id: job.id
-              }
-            }
-          )
-
-          return cloud_share_response.body
-        end
-      rescue RestClient::ExceptionWithResponse => e
-        cloud_share_response = e.response
-
-        case cloud_share_response.code
-        when 413
-          halt 413,
-               { errors: ['Sorry, the results are too large to share, please consider \
-                  using https://sequenceserver.com/cloud'] }.to_json
-        when 422
-          halt 422, JSON.parse(cloud_share_response.body).to_json
-        else
-          error cloud_share_response.code,
-                { errors: ["Unexpected Cloudshare response: #{cloud_share_response.code}"] }.to_json
-        end
-      rescue Errno::ECONNREFUSED
-        error 503, { errors: ['Sorry, the cloud sharing server may not be running. Try again later.'] }.to_json
-      end
+    error Consistency::LockTimeout do
+      unavailable_response('Results busy', 'These results are busy. Please try again in a few seconds.')
     end
 
     # Catches any exception raised within the app and returns JSON
@@ -297,8 +227,8 @@ module SequenceServer
         error_data[:more_info] = error.backtrace.join("\n")
       end
 
+      status(error.respond_to?(:http_status) ? error.http_status : 500)
       if request.env['HTTP_ACCEPT'].to_s.include?('application/json') || request.path.end_with?('.json')
-        status 422
         content_type :json
         error_data.to_json
       else
@@ -333,42 +263,42 @@ module SequenceServer
       end
     end
 
-    def display_large_result_warning?(xml_file_size)
-      threshold = SequenceServer.config[:large_result_warning_threshold].to_i
-      return false unless threshold.positive?
-
-      return false if params[:bypass_file_size_warning] == 'true'
-
-      xml_file_size > threshold
-    end
-
-    def large_result_warning_payload(jid)
-      {
-        user_warning: 'LARGE_RESULT',
-        download_links: [
-          { name: 'Standard Tabular Report', url: "download/#{jid}.std_tsv" },
-          { name: 'Full Tabular Report', url: "/download/#{jid}.full_tsv" },
-          { name: 'Results in XML', url: "/download/#{jid}.xml" },
-          { name: 'Pairwise', url: "/download/#{jid}.pairwise" },
-        ]
-      }
-    end
+    helpers ReportRoutes
 
     helpers do
+      def unavailable_response(title, message)
+        status 503
+        headers 'Retry-After' => '5'
+        if request.env['HTTP_ACCEPT'].to_s.include?('text/html')
+          content_type :html
+          "<p>#{message}</p>"
+        else
+          content_type :json
+          { title: title, message: message }.to_json
+        end
+      end
+
       def root_path_prefix
         settings.root_path_prefix.to_s
       end
 
+      def build_revision
+        value = File.read(File.expand_path('../../.build-revision', __dir__)).strip
+        value.match?(/\A[0-9a-f]{40}\z/) ? value : nil
+      rescue Errno::ENOENT
+        nil
+      end
+
       def css_asset_path
-        File.join(settings.asset_prefix, 'css', 'app.min.css') + '?v=' + SequenceServer::VERSION + '-p1'
+        asset_path('css/app.min.css')
       end
 
       def asset_path(file)
-        File.join(settings.asset_prefix, file)
+        "#{File.join(asset_prefix, file)}?v=#{build_revision || SequenceServer::VERSION}"
       end
 
       def asset_prefix
-        settings.asset_prefix
+        [settings.asset_prefix, root_path_prefix].find { |prefix| !prefix.empty? } || request.script_name
       end
     end
 

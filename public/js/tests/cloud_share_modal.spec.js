@@ -43,6 +43,7 @@ describe('CloudShareModal', () => {
         // Check that the results are displayed
         await waitFor(() => getByText('Copy to Clipboard'));
 
+        expect(fetch).toHaveBeenCalledWith('cloud_share', expect.objectContaining({ method: 'POST' }));
         expect(getByDisplayValue(/http:\/\/test.com/i)).toBeTruthy()
     });
 

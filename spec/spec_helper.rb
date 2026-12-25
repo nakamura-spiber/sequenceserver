@@ -2,6 +2,7 @@ require 'simplecov'
 require 'capybara/rspec'
 require 'selenium-webdriver'
 require 'capybara-screenshot/rspec'
+require 'tmpdir'
 
 Dir[File.expand_path('spec/support/**/*.rb')].sort.each { |file| require file }
 
@@ -10,10 +11,21 @@ SimpleCov.start
 
 # Load SequenceServer in testing mode.
 ENV['RACK_ENV'] = 'test'
+ENV.delete('SEQUENCE_SERVER_JOB_MODE')
 require 'sequenceserver'
 
-# For the purpose of testing, set DOTDIR to spec/dotdir.
-SequenceServer::DOTDIR = File.join(__dir__, 'dotdir')
+# Never use a developer's job directory, config or managed worker files.
+test_root = Dir.mktmpdir('sequenceserver-spec-', File.realpath(Dir.tmpdir))
+owner = Process.pid
+at_exit { FileUtils.remove_entry(test_root) if Process.pid == owner && File.directory?(test_root) }
+SequenceServer.send(:remove_const, :DOTDIR)
+SequenceServer::DOTDIR = File.join(test_root, 'jobs')
+FileUtils.mkdir_p(SequenceServer::DOTDIR)
+FileUtils.cp_r(Dir[File.join(__dir__, 'dotdir', '{blast,diamond}_*')], SequenceServer::DOTDIR)
+SequenceServer.send(:remove_const, :DEFAULT_CONFIG_FILE)
+SequenceServer::DEFAULT_CONFIG_FILE = File.join(test_root, 'test.yml')
+test_config = { database_dir: File.join(__dir__, 'database/v5/sample'), check_for_updates: false }
+File.write(SequenceServer::DEFAULT_CONFIG_FILE, test_config.to_yaml)
 
 Capybara.app = SequenceServer
 Capybara.server = :webrick
@@ -25,22 +37,26 @@ chrome_options.add_preference('profile.default_content_setting_values.automatic_
 chrome_options.add_argument('--window-size=1920,1200')
 
 Capybara.register_driver :chrome do |app|
-  Capybara::Selenium::Driver.new(
+  driver = Capybara::Selenium::Driver.new(
     app,
     browser: :chrome,
     options: chrome_options
   )
+  driver.singleton_class.prepend(ChromeStorage)
+  driver
 end
 
 Capybara.register_driver :headless_chrome do |app|
   options = chrome_options.dup
   options.add_argument('--headless')
 
-  Capybara::Selenium::Driver.new(
+  driver = Capybara::Selenium::Driver.new(
     app,
     browser: :chrome,
     options: options
   )
+  driver.singleton_class.prepend(ChromeStorage)
+  driver
 end
 
 Capybara.default_driver = ENV['BROWSER_DEBUG'] ? :chrome : :headless_chrome
@@ -78,5 +94,6 @@ RSpec.configure do |config|
 
   config.after :context do
     SequenceServer::Database.clear
+    SequenceServer::Consistency.store = SequenceServer::Consistency::Store.standalone(SequenceServer::DOTDIR)
   end
 end

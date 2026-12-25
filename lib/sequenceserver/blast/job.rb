@@ -1,12 +1,32 @@
 require 'sequenceserver/job'
 require 'sequenceserver/zip_file_generator'
 require 'sequenceserver/blast/error'
+require 'sequenceserver/blast/option_policy'
+require 'sequenceserver/consistency'
+require 'digest'
+require 'time'
 
 module SequenceServer
   # BLAST module.
   module BLAST
     # Extends SequenceServer::Job to describe a BLAST job.
     class Job < Job
+      # Validate all request-controlled inputs before the admission transaction.
+      def self.validate_params!(params)
+        allocate.send(:validate, params)
+        params
+      end
+
+      def production_submission
+        {
+          'schema_version' => 2, 'job_id' => id,
+          'submitted_at' => submitted_at.utc.iso8601(6), 'program' => @method,
+          'databases' => Consistency.store.database_uses(@databases.map(&:name)),
+          'origin' => 'production', 'query_sha256' => Digest::SHA256.hexdigest(@query),
+          'parameters' => @search_parameters
+        }
+      end
+
       def initialize(params)
         if params.key?(:xml)
           super do
@@ -27,7 +47,7 @@ module SequenceServer
             @databases = Database[params[:databases]]
             @advanced  = params[:advanced].to_s.strip
             @num_threads = params[:num_threads] || config[:num_threads]
-            @options = @advanced + defaults
+            @options = @search_parameters + ['-outfmt', '11 qcovs qcovhsp']
             # The following params are for analytics only
             @query_length = calculate_query_size
             @number_of_query_sequences = calculate_number_of_sequences
@@ -62,9 +82,8 @@ module SequenceServer
       # Returns the command that will be executed. Job super class takes care
       # of actual execution.
       def command
-        "#{method} -db '#{databases.map(&:name).join(' ')}'" \
-                     " -query '#{qfile}' #{options}" \
-                     " -num_threads #{@num_threads || config[:num_threads]}"
+        [method, '-db', databases.map(&:name).join(' '), '-query', qfile] +
+          options + ['-num_threads', (@num_threads || config[:num_threads]).to_s]
       end
 
       def raise!
@@ -114,12 +133,8 @@ module SequenceServer
         validate_method params[:method]
         validate_sequences params[:sequence]
         validate_databases params[:databases]
-        validate_options params[:advanced]
+        @search_parameters = parse_options(params[:method], params[:advanced])
         validate_num_threads params[:num_threads]
-      end
-
-      def defaults
-        " -outfmt '11 qcovs qcovhsp'"
       end
 
       def validate_method(method)
@@ -147,22 +162,31 @@ module SequenceServer
       # interference with SequenceServer operations.
       #
       # Raise InputError if an error has occurred.
-      def validate_options(options)
-        return true if !options || (options.is_a?(String) &&
-                                    options.strip.empty?)
+      def parse_options(program, options)
+        return standalone_options(options) unless Consistency.managed?
 
-        fail InputError, 'Invalid characters detected in options.' unless allowed_chars.match(options)
-
-        if disallowed_options.match(options)
-          failedopt = Regexp.last_match[0]
-          fail InputError, "Option \"#{failedopt}\" is prohibited."
-        end
-
-        true
+        OptionPolicy.parse(program, options.to_s)
+      rescue OptionPolicy::InvalidOption => error
+        raise InputError, error.message
       end
 
-      # num_threads is interpolated unquoted into the shell command, so it
-      # must be a positive integer. nil means: use the configured default.
+      def standalone_options(options)
+        return [] if options.nil?
+
+        unless options.is_a?(String) && allowed_chars.match?(options)
+          fail InputError, 'Invalid characters detected in options.'
+        end
+
+        tokens = Shellwords.split(options)
+        forbidden = tokens.find { |token| disallowed_options.match?(token) }
+        fail InputError, %(Option "#{forbidden}" is prohibited.) if forbidden
+
+        tokens
+      rescue ArgumentError
+        raise InputError, 'Invalid option quoting'
+      end
+
+      # nil means to use the configured default.
       def validate_num_threads(num_threads)
         return true if num_threads.nil? || num_threads.to_s.match?(/\A[1-9][0-9]*\z/)
 
@@ -170,11 +194,11 @@ module SequenceServer
       end
 
       def allowed_chars
-        /\A[a-z0-9\-_. ',]*\Z/i
+        /\A[a-z0-9\-_. '",]*\z/i
       end
 
       def disallowed_options
-        /-out|-html|-outfmt|-db |-query|-num_threads/i
+        /\A-(?:out|html|db\z|query\z|num_threads|remote|subject|import_search_strategy|export_search_strategy)/i
       end
     end
   end

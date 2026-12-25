@@ -166,6 +166,7 @@ class Hits extends Component {
                 hit={hit}
                 algorithm={this.state.program}
                 querydb={this.state.querydb}
+                jobId={this.state.search_id}
                 selectHit={this.selectHit}
                 imported_xml={this.state.imported_xml}
                 non_parse_seqids={this.state.non_parse_seqids}
@@ -185,6 +186,7 @@ class Hits extends Component {
                 query={query}
                 program={this.state.program}
                 querydb={this.state.querydb}
+                jobId={this.state.search_id}
                 showQueryCrumbs={this.state.queries.length > 1}
                 non_parse_seqids={this.state.non_parse_seqids}
                 imported_xml={this.state.imported_xml}

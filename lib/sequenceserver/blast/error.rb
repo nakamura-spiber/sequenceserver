@@ -2,6 +2,7 @@
 
 module SequenceServer
   module BLAST
+    # Translate process failures into errors suitable for the report page.
     class Error
       attr_reader :exitstatus, :stdout, :stderr
 
@@ -18,9 +19,7 @@ module SequenceServer
         when 1..2
           # 1: Error in query sequences or options.
           # 2: Error in BLAST databases.
-          error = IO.foreach(stderr).grep(ERROR_LINE).join
-          error = File.read(stderr) if error.empty?
-          fail InputError, "(#{exitstatus}) #{error}"
+          fail InputError, "(#{exitstatus}) #{input_diagnostic}"
         when 4
           # Out of memory. User can retry with a shorter search, so raising
           # InputError here instead of SystemError.
@@ -42,11 +41,23 @@ module SequenceServer
           # message, and say that that the "most likely" reason is broken BLAST+
           # binaries.
 
-          error = File.read(stderr)
-          error = 'Most likely there is a problem with the BLAST+ binaries.' if error.empty?
-
-          fail SystemError, "BLAST failed abruptly (exit status: #{exitstatus}). #{error}"
+          fail SystemError, "BLAST failed abruptly (exit status: #{exitstatus}). #{system_diagnostic}"
         end
+      end
+
+      private
+
+      def system_diagnostic
+        error = File.read(stderr)
+        error.empty? ? 'Most likely there is a problem with the BLAST+ binaries.' : error
+      end
+
+      def input_diagnostic
+        error = IO.foreach(stderr).grep(ERROR_LINE).join
+        error.empty? ? File.read(stderr) : error
+      rescue Errno::ENOENT
+        # A worker failure before spawn has no tool diagnostics.
+        raise SystemError, 'The worker could not complete this search.'
       end
     end
   end

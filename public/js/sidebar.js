@@ -30,7 +30,6 @@ export default class extends Component {
         this.debounceScrolling = this.debounceScrolling.bind(this);
         this.scrollListener = this.scrollListener.bind(this);
         this.copyURL = this.copyURL.bind(this);
-        this.shareCloudInit = this.shareCloudInit.bind(this);
         this.sharingPanelJSX = this.sharingPanelJSX.bind(this);
         this.cloudShareModal = React.createRef();
         this.timeout = null;
@@ -154,7 +153,7 @@ export default class extends Component {
             (query) => query.hits.forEach(
                 (hit) => sequence_ids.push(hit.id)));
         var database_ids = this.props.data.querydb.map((querydb) => querydb.id);
-        downloadFASTA(sequence_ids, database_ids);
+        downloadFASTA(sequence_ids, database_ids, this.props.data.search_id);
         return false;
     }
 
@@ -169,7 +168,7 @@ export default class extends Component {
             return false;
         }
         var database_ids = _.map(this.props.data.querydb, _.iteratee('id'));
-        downloadFASTA(sequence_ids, database_ids);
+        downloadFASTA(sequence_ids, database_ids, this.props.data.search_id);
         return false;
     }
 
@@ -195,9 +194,7 @@ export default class extends Component {
         }, 3000);
     }
 
-    shareCloudInit() {
-        this.cloudShareModal.current.show();
-    }
+
 
     topPanelJSX() {
         var path = location.pathname.split('/');
@@ -395,83 +392,34 @@ export default class extends Component {
     }
 
     sharingPanelJSX() {
-        return (
-            <div className="sharing-panel">
-                <div className="pl-px table mb-0 w-full">
-                    <h4 className="text-sm font-bold mb-0 mt-2.5">
-                        Share results
-                    </h4>
+        const { standalone, cloudSharingEnabled, data } = this.props;
+        // The server-rendered mode takes precedence over a saved JSON flag.
+        if (standalone && cloudSharingEnabled) {
+            return (
+                <div className="sharing-panel mt-2.5">
+                    <button className="text-sm text-seqblue hover:text-seqorange"
+                        onClick={() => this.cloudShareModal.current.show()}>
+                        <i className="fa fa-cloud mr-1"></i>Share to cloud
+                    </button>
+                    <CloudShareModal ref={this.cloudShareModal} jobId={data.search_id}
+                        querydb={data.querydb} program={data.program} queryLength={data.queries.length} />
                 </div>
-                <ul>
-                    {!this.props.cloudSharingEnabled &&
-                        <li className="hover:text-seqorange hover:bg-gray-200">
-                            <a id="copyURL" className="flex text-sm text-seqblue hover:text-seqorange copy-URL cursor-pointer py-0.5 px-0.5 w-full" onClick={this.copyURL}>
-                                <div className="relative flex gap-2 items-center group w-full">
-                                    <i className="fa fa-copy"></i>
-                                    <div className="flex items-center">
-                                        <span className="w-full">Copy URL to clipboard</span>
-                                        <div id="tooltip" className="absolute hidden left-full ml-2 items-center">
-                                            <div className="flex items-center">
-                                                <div className="w-0 h-0 border-y-8 border-r-8 border-t-transparent border-b-transparent border-r-black -mr-px"></div>
-                                                <span className="relative z-10 p-2 side-tooltip-text leading-4 text-center text-white whitespace-no-wrap bg-black shadow-lg rounded-md">
-                                                    Copied!
-                                                </span>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </a>
-                        </li>
-                    }
-                    {!this.props.cloudSharingEnabled &&
-                        <li className="hover:text-seqorange hover:bg-gray-200">
-                            <a id="sendEmail" className="flex text-sm text-seqblue hover:text-seqorange email-URL cursor-pointer py-0.5 px-0.5 w-full"
-                                href={asMailtoHref(this.props.data.querydb, this.props.data.program, this.props.data.queries.length, window.location.href)}
-                                target="_blank" rel="noopener noreferrer">
-                                <div className="relative flex gap-2 items-center group w-full">
-                                    <i className="fa fa-envelope"></i>
-                                    <div className="flex items-center w-full">
-                                        <span className="w-full">Send by email</span>
-                                        <div className="absolute hidden left-full ml-2 items-center group-hover:flex tooltip-wrap">
-                                            <div className="w-0 h-0 border-y-8 border-r-8 border-t-transparent border-b-transparent border-r-black -mr-px"></div>
-                                            <span className="relative z-10 p-2 side-tooltip-text leading-4 text-center text-white whitespace-no-wrap bg-black shadow-lg rounded-md">
-                                                Send by email
-                                            </span>
-                                        </div>
-                                    </div>
-                                </div>
-                            </a>
-                        </li>
-                    }
-                    {this.props.cloudSharingEnabled &&
-                        <li className="hover:text-seqorange hover:bg-gray-200">
-                            <button className="flex text-sm text-seqblue hover:text-seqorange cloud-Post cursor-pointer py-0.5 px-0.5 w-full" onClick={this.shareCloudInit}>
-                                <div className="relative flex gap-2 items-center group w-full">
-                                    <i className="fa fa-cloud"></i>
-                                    <div className="flex items-center">
-                                        <span className="w-full">Share to cloud</span>
-                                        <div className="absolute hidden left-full ml-2 items-center group-hover:flex tooltip-wrap">
-                                            <div className="w-0 h-0 border-y-8 border-r-8 border-t-transparent border-b-transparent border-r-black -mr-px"></div>
-                                            <span className="relative z-10 p-2 side-tooltip-text leading-4 text-center text-white whitespace-no-wrap bg-black shadow-lg rounded-md">
-                                                Results in pairwise format
-                                                Upload results to SequenceServer Cloud where it will become accessable
-                                                to everyone who has a link.
-                                            </span>
-                                        </div>
-                                    </div>
-                                </div>
-                            </button>
-                        </li>
-                    }
-                </ul>
-                {
-                    <CloudShareModal
-                        ref={this.cloudShareModal}
-                        querydb={this.props.data.querydb}
-                        program={this.props.data.program}
-                        queryLength={this.props.data.queries.length}
-                    />
-                }
+            );
+        }
+
+        return (
+            <div className="local-link-panel mt-2.5">
+                <button id="copyURL" className="text-sm text-seqblue hover:text-seqorange" onClick={this.copyURL}>
+                    Copy URL to clipboard
+                </button>
+                <span id="tooltip" className="hidden text-sm">Copied!</span>
+                {standalone && (
+                    <a id="sendEmail" className="block text-sm text-seqblue hover:text-seqorange"
+                        href={asMailtoHref(data.querydb, data.program, data.queries.length, window.location.href)}
+                        target="_blank" rel="noopener noreferrer">
+                        <i className="fa fa-envelope mr-1"></i>Send by email
+                    </a>
+                )}
             </div>
         );
     }

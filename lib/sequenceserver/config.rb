@@ -1,3 +1,4 @@
+require 'sequenceserver/blast/option_policy'
 require 'yaml'
 require 'forwardable'
 
@@ -11,6 +12,7 @@ module SequenceServer
 
     def initialize(data = {})
       @data = normalize data
+      @data[:job_mode] ||= ENV['SEQUENCE_SERVER_JOB_MODE'] if ENV.key?('SEQUENCE_SERVER_JOB_MODE')
 
       @config_file = @data.delete(:config_file)
       if @config_file
@@ -19,6 +21,12 @@ module SequenceServer
       end
 
       @data = defaults.deep_merge @data
+      @data[:job_mode] = @data.fetch(:job_mode).to_s
+      unless %w[standalone managed].include?(@data[:job_mode])
+        fail ArgumentError, 'job_mode must be standalone or managed'
+      end
+
+      validate_presets! if @data[:job_mode] == 'managed'
 
       return unless @upgraded
 
@@ -91,6 +99,18 @@ module SequenceServer
       file && File.exist?(file) && File.file?(file)
     end
 
+    def validate_presets!
+      @data.fetch(:options).each do |program, presets|
+        presets.each_value do |preset|
+          attributes = preset[:attributes] || preset['attributes']
+          unless attributes.is_a?(Array) && attributes.all? { |v| v.is_a?(String) }
+            raise BLAST::OptionPolicy::InvalidOption, 'Invalid preset attributes'
+          end
+          BLAST::OptionPolicy.parse(program.to_s, attributes.join(' '))
+        end
+      end
+    end
+
     # Default configuration data.
     def defaults
       @defaults ||= {
@@ -131,7 +151,9 @@ module SequenceServer
         },
         num_threads: 1,
         num_jobs: 1,
+        job_mode: 'standalone',
         job_lifetime: 43_200,
+        check_for_updates: true,
         # Set cloud_share_url to 'disabled' to disable the cloud sharing feature
         cloud_share_url: 'https://share.sequenceserver.com/api/v1/shared-job',
         # Warn in the UI before rendering results larger than this value

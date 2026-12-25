@@ -1,4 +1,5 @@
 require 'forwardable'
+require 'sequenceserver/sequence_index'
 
 # Define Sequence class.
 module SequenceServer
@@ -175,12 +176,16 @@ module SequenceServer
         end
       end
 
-      def initialize(sequence_ids, database_ids, in_file = false)
+      # Keep the existing positional file-output argument for standalone callers.
+      def initialize(sequence_ids, database_ids, in_file = nil, normalize: true)
         @sequence_ids = Array sequence_ids
         @database_ids = Array database_ids
-        @in_file = in_file
+        @in_file = in_file || false
+        @normalize = normalize
 
         validate && create_entry_batch_file && run
+      ensure
+        @batch_file&.close!
       end
 
       attr_reader :sequence_ids, :database_ids, :in_file, :sequences
@@ -208,7 +213,7 @@ module SequenceServer
           Sequence.new(*line.chomp.split('	'))
         end
 
-        @batch_file.unlink
+        normalize_requested_sequences! if @normalize
         extend(IO) && write if in_file
       end
 
@@ -255,35 +260,18 @@ module SequenceServer
         end
       end
 
-      # rubocop:disable Metrics/MethodLength
-      def error_msgs
-        return [] if sequences.length == sequence_ids.length
-
-        [
-          ['ERROR: incorrect number of sequences found.',
-           <<~MSG
-             You requested #{sequence_ids.length} sequence(s) with the following
-             identifiers:
-               #{sequence_ids.join(', ')}
-             from the following databases:
-               #{database_titles.join(', ')}
-             but we found #{sequences.length} sequence(s).
-
-             This is likley due to a problem with how databases are formatted.
-             Please share this text with the person managing this website.
-
-             If you are the admin and are confident that your databases are
-             correctly formatted, you have likely encountered a weird bug.
-             In this case, please raise an issue at:
-             https://github.com/wurmlab/sequenceserver/issues
-
-             If any sequences were retrieved, you can find them below
-             (but some may be incorrect, so be careful!)
-           MSG
-          ]
-        ]
+      def normalize_requested_sequences!
+        index = SequenceIndex.new(@sequences)
+        @sequences = sequence_ids.uniq.map { |requested| index.resolve(requested) }
       end
-      # rubocop:enable Metrics/MethodLength
+
+      def error_msgs
+        return [] if @normalize || sequences.length == sequence_ids.length
+
+        [['Unexpected number of sequences',
+          "Requested #{sequence_ids.length} sequence(s) from #{database_titles.join(', ')}. " \
+          "Found #{sequences.length}. Check the identifiers before using these results."]]
+      end
     end
   end
 end

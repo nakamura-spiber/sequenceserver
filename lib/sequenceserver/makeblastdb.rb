@@ -225,16 +225,14 @@ module SequenceServer
                  "#{file}.makeblastdb"
                end
 
-      out, err = sys(
-        cmd,
-        path: config[:bin],
-        stderr: [output, 'stderr'].join,
-        stdout: [output, 'stdout'].join
-      )
+      stdout = "#{output}stdout"
+      stderr = "#{output}stderr"
+      sys(cmd, path: config[:bin], stdout: stdout, stderr: stderr)
 
-      puts out.strip
-      puts err.strip
-
+      # Successful file-backed channels stay on disk. Replay the CLI output
+      # without making sys load other callers' large report files into memory.
+      File.foreach(stdout) { |line| puts line }
+      File.foreach(stderr) { |line| puts line }
       true
     rescue CommandFailed => e
       puts <<~MSG

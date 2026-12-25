@@ -21,6 +21,7 @@ class Report extends Component {
         // slices (see updateState).
         this.state = {
             user_warning: null,
+            reportError: null,
             download_links: [],
             search_id: '',
             seqserv_version: '',
@@ -46,7 +47,11 @@ class Report extends Component {
    */
     fetchResults() {
         const path = location.pathname + '.json' + location.search;
-        this.pollPeriodically(path, this.setStateFromJSON, this.props.showErrorModal);
+        this.pollPeriodically(path, this.setStateFromJSON, (error, status) => {
+            const message = status === 409 ? error.message : error.title;
+            this.setState({ reportError: message || error.error || 'Unable to load the report.' });
+            this.props.showErrorModal(error);
+        });
     }
 
     pollPeriodically(path, callback, errCallback) {
@@ -86,9 +91,10 @@ class Report extends Component {
                             errData = parseJSON(errData);
                             switch (error.status) {
                                 case 400:
+                                case 409:
                                 case 422:
                                 case 500:
-                                    errCallback(errData);
+                                    errCallback(errData, error.status);
                                     break;
                                 default:
                                     console.error("Unhandled error:", error.status);
@@ -187,6 +193,7 @@ class Report extends Component {
                         atLeastOneHit={this.atLeastOneHit()}
                         shouldShowIndex={this.shouldShowIndex()}
                         allQueriesLoaded={this.state.allQueriesLoaded}
+                        standalone={this.props.standalone}
                         cloudSharingEnabled={this.state.cloud_sharing_enabled}
                     />
                 </div>
@@ -379,6 +386,9 @@ class Report extends Component {
     }
 
     render() {
+        if (this.state.reportError) {
+            return <p role="alert" className="py-4 text-center">{this.state.reportError}</p>;
+        }
         if (this.isUserWarningPresent()) {
             return this.warningJSX();
         } else if (this.isResultAvailable()) {
