@@ -388,12 +388,12 @@ module SequenceServer
       end
 
       def with_admission(timeout: 10, &block)
-        lock(File.join(control_root, 'admission.lock'), :admission, timeout, false, &block)
+        lock(File.join(control_root, 'admission.lock'), timeout, &block)
       end
 
       def with_job(job_id, timeout: 30, &block)
         FileUtils.mkdir_p(lock_root, mode: 0o700) unless managed?
-        lock(job_lock_path(job_id), :job, timeout, true, &block)
+        lock(job_lock_path(job_id), timeout, job_id: job_id, &block)
       end
 
       def admission_open?
@@ -552,43 +552,87 @@ module SequenceServer
         current
       end
 
-      def lock(path, kind, timeout, create)
-        unless timeout.is_a?(Numeric) && timeout.finite? && timeout >= 0
-          raise ArgumentError, 'invalid lock timeout'
-        end
+      def lock(path, timeout, job_id: nil)
+        validate_timeout!(timeout)
         held = state[:held]
-        # Same-thread nested job saves share the existing lock descriptor.
+        # Same-thread nested saves and deletions share the outer descriptor.
         return yield if held.any? { |item| item[:path] == path }
 
-        if kind == :admission && held.any? { |item| item[:kind] == :job }
-          raise LockOrderError, 'admission lock must precede job lock'
-        end
-        path = safe_parent!(path)
-        flags = (create ? File::RDWR | File::CREAT : File::RDONLY) | File::NOFOLLOW | File::NONBLOCK
-        file = File.open(path, flags, 0o600)
-        begin
-          raise InvalidRecord, 'lock is not a regular file' unless file.stat.file?
-
-          deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
-          loop do
-            break if file.flock(File::LOCK_EX | File::LOCK_NB)
-
-            remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
-            raise LockTimeout, 'lock acquisition timed out' if remaining <= 0
-
-            sleep([0.01, remaining].min)
-          end
+        kind = lock_kind(job_id)
+        with_current_lock(path, kind, timeout) do |file|
           item = { path: path, kind: kind }
           held << item
           begin
             yield
           ensure
             held.delete(item)
-            file.flock(File::LOCK_UN)
+            retire_unused_lock(file, job_id) if job_id && !managed?
           end
-        ensure
-          file.close
         end
+      end
+
+      def validate_timeout!(timeout)
+        return if timeout.is_a?(Numeric) && timeout.finite? && timeout >= 0
+
+        fail ArgumentError, 'invalid lock timeout'
+      end
+
+      def lock_kind(job_id)
+        return :job if job_id
+        return :admission unless state[:held].any? { |item| item[:kind] == :job }
+
+        fail LockOrderError, 'admission lock must precede job lock'
+      end
+
+      # A waiter may have opened a lock just before the previous holder
+      # unlinked it. Retry on the current inode within the original deadline.
+      def with_current_lock(path, kind, timeout)
+        flags = kind == :job ? File::RDWR | File::CREAT : File::RDONLY
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+        file = loop do
+          candidate = open_current_lock(path, flags, deadline)
+          break candidate if candidate
+
+          remaining_time!(deadline)
+        end
+        yield file
+      ensure
+        file&.flock(File::LOCK_UN)
+        file&.close
+      end
+
+      def open_current_lock(path, flags, deadline)
+        file = File.open(safe_parent!(path), flags | File::NOFOLLOW | File::NONBLOCK, 0o600)
+        fail InvalidRecord, 'lock is not a regular file' unless file.stat.file?
+
+        sleep([0.01, remaining_time!(deadline)].min) until file.flock(File::LOCK_EX | File::LOCK_NB)
+        current = current_lock?(file)
+        file if current
+      ensure
+        file&.close unless current
+      end
+
+      def remaining_time!(deadline)
+        remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        fail LockTimeout, 'lock acquisition timed out' if remaining <= 0
+
+        remaining
+      end
+
+      def current_lock?(file)
+        entry = File.lstat(file.path)
+        opened = file.stat
+        entry.dev == opened.dev && entry.ino == opened.ino
+      rescue Errno::ENOENT
+        false
+      end
+
+      # Unlink only while holding the outermost lock. This also retires a
+      # fresh lock opened by a waiting request after the job was deleted.
+      def retire_unused_lock(file, job_id)
+        return if File.exist?(File.join(job_root, job_id))
+
+        File.unlink(file.path) if current_lock?(file)
       end
 
       def safe_parent!(path)

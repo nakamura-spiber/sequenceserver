@@ -22,10 +22,14 @@ module SequenceServer
       job.send(:done!, 0)
       expect(File).not_to exist(File.join(job.dir, '.blast'))
       expect(Job.fetch(job.id)).to be_done
+      locks = Consistency.store.lock_root
+      expect(Dir.children(locks).size).to eq(1)
       cleanup = JobRemover.new(start_thread: false)
       expect(cleanup.cleanup(now: job.completed_at + 29 * 86_400)).to eq(0)
+      expect(Dir.children(locks).size).to eq(1)
       expect(cleanup.cleanup(now: job.completed_at + 30 * 86_400)).to eq(1)
       expect(Job.fetch(job.id)).to be_nil
+      expect(Dir.children(locks)).to be_empty
     end
 
     it 'keeps finished jobs with infinite retention and ignores worker snapshots' do
