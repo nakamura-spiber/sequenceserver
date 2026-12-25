@@ -42,7 +42,26 @@ RSpec.describe 'Job queue failure handling' do
     expect { error.raise! }.to raise_error(SequenceServer::SystemError)
   end
 
-  it 'keeps processing when the lock is still unavailable for the failure update' do
+  it 'settles a running job if the lock becomes available during the recovery wait' do
+    lock_path = File.join(store.lock_root, "#{job.id}.lock")
+    File.open(lock_path, File::RDWR) do |holder|
+      allow(job).to receive(:sys) { holder.flock(File::LOCK_EX) }
+      # Shorten the normal run/done! lock deadline without changing the
+      # explicit timeout that mark_unfinished! passes during recovery.
+      allow(store).to receive(:with_job).and_wrap_original do |original, id, timeout: 0, &block|
+        original.call(id, timeout: timeout, &block)
+      end
+      # Release only after recovery has actually encountered contention.
+      expect(store).to(receive(:sleep).once { holder.flock(File::LOCK_UN) })
+      saved = run_queue
+      expect(saved.started_at).not_to be_nil
+      expect(saved.exitstatus).to eq(1)
+      state = store.read_json(File.join(job.dir, SequenceServer::Consistency::STATE_FILE), kind: :state)
+      expect(state).to include('state' => 'finished', 'exit_status' => 1)
+    end
+  end
+
+  it 'keeps the worker alive when even the bounded recovery wait expires' do
     allow(store).to receive(:with_job).and_raise(SequenceServer::Consistency::LockTimeout, 'private fixture')
     expect(run_queue).not_to be_done
     expect(SequenceServer.logger).to have_received(:warn).with(/recovery/)

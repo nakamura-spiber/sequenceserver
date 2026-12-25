@@ -116,10 +116,10 @@ module SequenceServer
         thread[:sequenceserver_production_creation] = previous
       end
 
-      # Re-read durable state in case only the final state.json write failed.
-      # A second error must not terminate the pool's worker or expose job data.
+      # Give the lock holder a full recovery window to finish. Re-read the
+      # durable outcome in case only the final state.json write failed.
       def recover_worker_failure(job)
-        job.mark_unfinished!(timeout: 0)
+        job.mark_unfinished!
         SequenceServer.logger.warn('A job raised an exception. Its saved outcome has been reconciled.')
       rescue StandardError
         SequenceServer.logger.warn('A job could not be updated and needs recovery.')
