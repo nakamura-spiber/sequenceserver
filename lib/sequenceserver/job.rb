@@ -34,13 +34,7 @@ module SequenceServer
             raise Consistency::AdmissionClosed, 'The search environment is not accepting searches. Your search was not submitted.'
           end
           store.database_uses(Database[params[:databases]].map(&:name))
-          previous = Thread.current[:sequenceserver_production_creation]
-          begin
-            Thread.current[:sequenceserver_production_creation] = true
-            enqueue(BLAST::Job.new(params))
-          ensure
-            Thread.current[:sequenceserver_production_creation] = previous
-          end
+          with_production_creation { enqueue(BLAST::Job.new(params)) }
         end
       rescue Consistency::LockTimeout, Consistency::InvalidRecord, Errno::ENOENT, Errno::EACCES
         raise Consistency::AdmissionClosed, 'The search environment is not accepting searches. Your search was not submitted.'
@@ -112,6 +106,15 @@ module SequenceServer
       end
 
       private
+
+      def with_production_creation
+        thread = Thread.current
+        previous = thread[:sequenceserver_production_creation]
+        thread[:sequenceserver_production_creation] = true
+        yield
+      ensure
+        thread[:sequenceserver_production_creation] = previous
+      end
 
       # Re-read durable state in case only the final state.json write failed.
       # A second error must not terminate the pool's worker or expose job data.

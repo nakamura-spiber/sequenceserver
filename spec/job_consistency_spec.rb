@@ -447,7 +447,7 @@ ACDEFGHIKLMNPQRSTVWY' } }
     initial_recovery(job)
     args = ['--initial-snapshots', job.id]
     allow(@store).to receive(:atomic_json).and_wrap_original do |original, path, record, **options|
-      raise IOError, 'interrupted write' if options[:kind] == :initial_recovery_result
+      fail IOError, 'interrupted write' if options[:kind] == :initial_recovery_result
 
       original.call(path, record, **options)
     end

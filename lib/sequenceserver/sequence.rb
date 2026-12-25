@@ -176,10 +176,11 @@ module SequenceServer
         end
       end
 
-      def initialize(sequence_ids, database_ids, in_file = false, normalize: true)
+      # Keep the existing positional file-output argument for standalone callers.
+      def initialize(sequence_ids, database_ids, in_file = nil, normalize: true)
         @sequence_ids = Array sequence_ids
         @database_ids = Array database_ids
-        @in_file = in_file
+        @in_file = in_file || false
         @normalize = normalize
 
         validate && create_entry_batch_file && run

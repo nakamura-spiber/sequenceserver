@@ -163,7 +163,14 @@ module SequenceServer
       #
       # Raise InputError if an error has occurred.
       def parse_options(program, options)
-        return OptionPolicy.parse(program, options.to_s) if Consistency.managed?
+        return standalone_options(options) unless Consistency.managed?
+
+        OptionPolicy.parse(program, options.to_s)
+      rescue OptionPolicy::InvalidOption => error
+        raise InputError, error.message
+      end
+
+      def standalone_options(options)
         return [] if options.nil?
 
         unless options.is_a?(String) && allowed_chars.match?(options)
@@ -175,8 +182,6 @@ module SequenceServer
         fail InputError, %(Option "#{forbidden}" is prohibited.) if forbidden
 
         tokens
-      rescue OptionPolicy::InvalidOption => error
-        raise InputError, error.message
       rescue ArgumentError
         raise InputError, 'Invalid option quoting'
       end

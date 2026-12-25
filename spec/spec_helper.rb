@@ -24,7 +24,8 @@ FileUtils.mkdir_p(SequenceServer::DOTDIR)
 FileUtils.cp_r(Dir[File.join(__dir__, 'dotdir', '{blast,diamond}_*')], SequenceServer::DOTDIR)
 SequenceServer.send(:remove_const, :DEFAULT_CONFIG_FILE)
 SequenceServer::DEFAULT_CONFIG_FILE = File.join(test_root, 'test.yml')
-File.write(SequenceServer::DEFAULT_CONFIG_FILE, { database_dir: File.join(__dir__, 'database/v5/sample') }.to_yaml)
+test_config = { database_dir: File.join(__dir__, 'database/v5/sample'), check_for_updates: false }
+File.write(SequenceServer::DEFAULT_CONFIG_FILE, test_config.to_yaml)
 
 Capybara.app = SequenceServer
 Capybara.server = :webrick
@@ -36,22 +37,26 @@ chrome_options.add_preference('profile.default_content_setting_values.automatic_
 chrome_options.add_argument('--window-size=1920,1200')
 
 Capybara.register_driver :chrome do |app|
-  Capybara::Selenium::Driver.new(
+  driver = Capybara::Selenium::Driver.new(
     app,
     browser: :chrome,
     options: chrome_options
   )
+  driver.singleton_class.prepend(ChromeStorage)
+  driver
 end
 
 Capybara.register_driver :headless_chrome do |app|
   options = chrome_options.dup
   options.add_argument('--headless')
 
-  Capybara::Selenium::Driver.new(
+  driver = Capybara::Selenium::Driver.new(
     app,
     browser: :chrome,
     options: options
   )
+  driver.singleton_class.prepend(ChromeStorage)
+  driver
 end
 
 Capybara.default_driver = ENV['BROWSER_DEBUG'] ? :chrome : :headless_chrome

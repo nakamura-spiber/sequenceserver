@@ -7,17 +7,11 @@ module SequenceServer
     DEFAULT_JOB_LIFETIME = 43_200
 
     def initialize(job_lifetime = nil, interval: 60, start_thread: true)
-      unless interval.is_a?(Numeric) && interval.finite? && interval.positive?
-        raise ArgumentError, 'invalid cleanup interval'
-      end
-
+      validate_interval(interval)
       @interval = interval
-      unless Consistency.managed?
-        return if ['Infinity', Float::INFINITY].include?(job_lifetime)
-
-        @lifetime = Integer(job_lifetime || DEFAULT_JOB_LIFETIME) * 60
-      end
-      spawn_cleanup if start_thread
+      managed = Consistency.managed?
+      @lifetime = local_lifetime(job_lifetime) unless managed
+      spawn_cleanup if start_thread && (managed || @lifetime)
     end
 
     extend Forwardable
@@ -31,8 +25,7 @@ module SequenceServer
         begin
           Consistency.store.with_job(candidate.id, timeout: 0) do
             job = Job.fetch(candidate.id)
-            next unless job && job.done?
-            next unless expired?(job, now)
+            next unless job&.done? && expired?(job, now)
 
             Job.delete(job.id)
             deleted += 1
@@ -47,10 +40,20 @@ module SequenceServer
 
     private
 
+    def validate_interval(interval)
+      return if interval.is_a?(Numeric) && interval.finite? && interval.positive?
+
+      fail ArgumentError, 'invalid cleanup interval'
+    end
+
+    def local_lifetime(minutes)
+      return if ['Infinity', Float::INFINITY].include?(minutes)
+
+      Integer(minutes || DEFAULT_JOB_LIFETIME) * 60
+    end
+
     def expired?(job, now)
-      unless Consistency.managed?
-        return @lifetime && job.completed_at && job.completed_at + @lifetime <= now
-      end
+      return @lifetime && job.completed_at && job.completed_at + @lifetime <= now unless Consistency.managed?
 
       marker = Consistency.store.read_json(File.join(job.dir, Consistency::COMMITTED_FILE), kind: :committed)
       return false unless marker['job_id'] == job.id
