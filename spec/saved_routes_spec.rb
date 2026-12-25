@@ -10,7 +10,7 @@ RSpec.describe 'saved report HTTP compatibility' do
   end
 
   before do
-    @root = Dir.mktmpdir
+    @root = Dir.mktmpdir('saved-routes-', File.realpath(Dir.tmpdir))
     @old_store = SequenceServer::Consistency.store
     @control = File.join(@root, 'control')
     FileUtils.mkdir_p([@control, File.join(@root, 'locks')])
