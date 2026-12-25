@@ -9,6 +9,7 @@ require 'time'
 require 'sequenceserver/pool'
 require 'sequenceserver/api_errors'
 require 'sequenceserver/consistency'
+require 'sequenceserver/initial_recovery'
 
 module SequenceServer
   # Persistent job metadata uses the shared worker lock/file contract.
@@ -61,9 +62,13 @@ module SequenceServer
         job_file = File.join(DOTDIR, id, 'job.yaml')
         return nil unless File.file?(job_file)
 
-        File.open(job_file, File::RDONLY | File::NOFOLLOW) do |file|
-          YAML.safe_load(file.read, permitted_classes: serializable_classes)
-        end
+        bytes = File.open(job_file, File::RDONLY | File::NOFOLLOW, &:read)
+        job = YAML.safe_load(bytes, permitted_classes: serializable_classes)
+        return unless job.is_a?(Job) && job.id == id
+
+        # Recovery must verify the same bytes we deserialized under the lock.
+        yield bytes if block_given?
+        job
       rescue Errno::ENOENT
         nil
       end
@@ -100,6 +105,7 @@ module SequenceServer
     end
 
     include FileUtils
+    include InitialRecovery
     extend Forwardable
     def_delegators SequenceServer, :config, :logger, :sys
 
@@ -198,45 +204,14 @@ module SequenceServer
       self
     end
 
-    # Explicit startup-only recovery, authorized by the verified restore report.
-    # The default marker continues protecting ordinary finished/legacy jobs.
-    def recover_initial_snapshot!
-      Consistency.store.with_job(id) do
-        context = Consistency.store.read_json(
-          File.join(dir, Consistency::INITIAL_RECOVERY_FILE), kind: :initial_recovery)
-        unless context.fetch('job_id') == id &&
-               !File.exist?(File.join(dir, Consistency::COMMITTED_FILE))
-          raise Consistency::InvalidRecord, 'invalid initial recovery context'
-        end
-        persisted = self.class.fetch(id)
-        raise Consistency::InvalidRecord, 'missing restored job' unless persisted
-
-        marked_at = Time.iso8601(context.fetch('marked_at'))
-        actual_hash = File.open(persisted.send(:yfile), File::RDONLY | File::NOFOLLOW) do |file|
-          raise Consistency::InvalidRecord, 'invalid restored job' unless file.stat.file?
-
-          Digest::SHA256.hexdigest(file.read)
-        end
-        if actual_hash == context.fetch('restored_yaml_sha256')
-          persisted.instance_variable_set(:@completed_at, marked_at)
-          persisted.instance_variable_set(:@exitstatus, 1)
-          persisted.send(:save)
-        elsif persisted.exitstatus == 1 && persisted.completed_at == marked_at
-          # YAML was replaced before a crash or the previous response was lost.
-          persisted.send(:repair_run_state)
-        else
-          raise Consistency::InvalidRecord, 'restored job changed before recovery'
-        end
-      end
-      self
-    end
-
     private
 
     def save
       Consistency.store.with_job(id) do
         mkdir_p(File.join(dir, '.blast'), mode: 0o700)
-        Consistency.store.atomic_write(yfile, to_yaml)
+        yaml = to_yaml
+        yield yaml if block_given?
+        Consistency.store.atomic_write(yfile, yaml)
         Consistency.store.atomic_json(File.join(dir, Consistency::STATE_FILE),
                                      run_state, kind: :state)
       end

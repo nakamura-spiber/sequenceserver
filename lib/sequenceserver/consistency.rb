@@ -20,6 +20,7 @@ module SequenceServer
     ARTIFACTS_FILE = '.blast/artifacts.json'
     COMMITTED_FILE = '.blast/committed.json'
     INITIAL_RECOVERY_FILE = '.blast/initial-recovery.json'
+    INITIAL_RECOVERY_RESULT_FILE = '.blast/initial-recovery-result.json'
     REQUIRED_REPORTS = %w[json xml std_tsv full_tsv pairwise matched_fasta].freeze
     PROGRAMS = %w[blastp blastx blastn tblastn tblastx].freeze
     MAX_RECORD_BYTES = 1024 * 1024
@@ -327,6 +328,13 @@ module SequenceServer
         record
       end
 
+      def validate_initial_recovery_result(record)
+        shape!(record, %w[schema_version recovery marked_yaml_sha256])
+        validate_initial_recovery(record['recovery'])
+        sha!(record['marked_yaml_sha256'])
+        record
+      end
+
       def validate(record, kind)
         case kind.to_sym
         when :session_map then validate_session_map(record)
@@ -335,6 +343,7 @@ module SequenceServer
         when :readiness then validate_readiness(record)
         when :committed then validate_committed(record)
         when :initial_recovery then validate_initial_recovery(record)
+        when :initial_recovery_result then validate_initial_recovery_result(record)
         else raise InvalidRecord, 'unknown record kind'
         end
       end

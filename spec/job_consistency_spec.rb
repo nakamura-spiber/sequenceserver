@@ -342,6 +342,20 @@ ACDEFGHIKLMNPQRSTVWY' } }
     expect(SequenceServer::MarkUnfinished.run([job.id], stderr: output)).to eq(1)
     expect(output.string).not_to include('synthetic-private-canary')
   end
+
+  it 'refuses to mark a different job identified by misplaced YAML in either recovery mode' do
+    first = create
+    second = create
+    initial_recovery(second)
+    FileUtils.cp(File.join(second.dir, 'job.yaml'), File.join(first.dir, 'job.yaml'))
+    before = [first, second].map { |job| [File.binread(File.join(job.dir, 'job.yaml')), state(job)] }
+
+    [[first.id], ['--initial-snapshots', first.id]].each do |args|
+      expect(SequenceServer::MarkUnfinished.run(args, stderr: StringIO.new)).to eq(1)
+      expect([first, second].map { |job| [File.binread(File.join(job.dir, 'job.yaml')), state(job)] }).to eq(before)
+    end
+  end
+
   def initial_recovery(job, marked_at: '2027-01-01T00:00:00Z')
     record = {
       'schema_version' => 1, 'job_id' => job.id,
@@ -398,6 +412,59 @@ ACDEFGHIKLMNPQRSTVWY' } }
     expect(File.binread(File.join(job.dir, 'job.yaml'))).to eq(yaml)
     expect(state(job)['exit_status']).to eq(1)
     expect(SequenceServer::Job.fetch(job.id).completed_at).to eq(Time.utc(2027, 1, 1))
+  end
+
+  it 'refuses changed marked YAML even if the exit status and failure time still match' do
+    job = create
+    initial_recovery(job)
+    args = ['--initial-snapshots', job.id]
+    queued = state(job)
+    expect(SequenceServer::MarkUnfinished.run(args)).to eq(0)
+    marked = SequenceServer::Job.fetch(job.id)
+    marked.instance_variable_set(:@submitted_at, marked.submitted_at - 3600)
+    path = File.join(job.dir, 'job.yaml')
+    changed = marked.to_yaml
+    @store.atomic_write(path, changed)
+    @store.atomic_json(File.join(job.dir, contract::STATE_FILE), queued, kind: :state)
+
+    expect(SequenceServer::MarkUnfinished.run(args, stderr: StringIO.new)).to eq(1)
+    expect(File.binread(path)).to eq(changed)
+    expect(state(job)).to eq(queued)
+  end
+
+  it 'binds a retry to the recovery record that authorized the original write' do
+    job = create
+    record = initial_recovery(job)
+    args = ['--initial-snapshots', job.id]
+    expect(SequenceServer::MarkUnfinished.run(args)).to eq(0)
+    record['snapshot']['generation'] += 1
+    @store.atomic_json(File.join(job.dir, contract::INITIAL_RECOVERY_FILE), record, kind: :initial_recovery)
+    expect(SequenceServer::MarkUnfinished.run(args, stderr: StringIO.new)).to eq(1)
+  end
+
+  it 'can retry if publishing the expected digest was interrupted before YAML replacement' do
+    job = create
+    initial_recovery(job)
+    args = ['--initial-snapshots', job.id]
+    allow(@store).to receive(:atomic_json).and_wrap_original do |original, path, record, **options|
+      raise IOError, 'interrupted write' if options[:kind] == :initial_recovery_result
+
+      original.call(path, record, **options)
+    end
+    expect(SequenceServer::MarkUnfinished.run(args, stderr: StringIO.new)).to eq(1)
+    expect(SequenceServer::Job.fetch(job.id)).not_to be_done
+    allow(@store).to receive(:atomic_json).and_call_original
+    expect(SequenceServer::MarkUnfinished.run(args)).to eq(0)
+    expect(state(job)['exit_status']).to eq(1)
+  end
+
+  it 'refuses to infer a prior recovery from just a matching exit status and timestamp' do
+    job = create
+    initial_recovery(job)
+    args = ['--initial-snapshots', job.id]
+    expect(SequenceServer::MarkUnfinished.run(args)).to eq(0)
+    File.unlink(File.join(job.dir, contract::INITIAL_RECOVERY_RESULT_FILE))
+    expect(SequenceServer::MarkUnfinished.run(args, stderr: StringIO.new)).to eq(1)
   end
 
   it 'refuses a changed restored YAML or an ordinary committed final job' do

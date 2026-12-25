@@ -19,7 +19,7 @@ module SequenceServer
           Consistency.uuid!(id)
           Consistency.store.with_job(id, timeout: 60) do
             job = Job.fetch(id)
-            raise Consistency::InvalidRecord, 'job unavailable' unless job
+            fail Consistency::InvalidRecord, 'job unavailable' unless job&.id == id
 
             initial ? job.recover_initial_snapshot! : job.mark_unfinished!
           end
