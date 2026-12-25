@@ -141,6 +141,8 @@ RSpec.describe 'Selecting hits before a complete FASTA exists' do
   end
 
   before do
+    store = SequenceServer::Consistency::Store.new(control_root: @dir, lock_root: @dir, job_root: @dir)
+    allow(SequenceServer::Consistency).to receive(:store).and_return(store)
     allow(SequenceServer::ArtifactAccess).to receive(:ensure_generation!).with(job).and_return(true)
     hits = ['good', 'bad id', 'ambiguous'].map { |id| double(id: id) }
     report = double(done?: true, queries: [double(hits: hits)])
@@ -154,10 +156,57 @@ RSpec.describe 'Selecting hits before a complete FASTA exists' do
     expect(File).not_to exist(path)
   end
 
+  it 'reads the report once across repeated selections and still rejects a non-hit' do
+    sequence = SequenceServer::Sequence.new(nil, 'good', 'good', 'Example', 'AAA')
+    expect(retriever).to receive(:new).with(['good'], ['fixture']).twice.and_return(double(sequences: [sequence]))
+    2.times { expect(SequenceServer::MatchedFasta.records(job, ['good'])).to eq([sequence.info]) }
+    expect { SequenceServer::MatchedFasta.records(job, ['absent']) }
+      .to raise_error(SequenceServer::ArtifactAccess::Unavailable)
+    expect(SequenceServer::BLAST::Report).to have_received(:new).with(job).once
+    expect(SequenceServer::ArtifactAccess).to have_received(:ensure_generation!).with(job).exactly(3).times
+    expect(File).not_to exist(path)
+  end
+
   it 'refuses IDs outside the report before invoking the retriever' do
     expect(retriever).not_to receive(:new)
     expect { SequenceServer::MatchedFasta.records(job, ['absent']) }
       .to raise_error(SequenceServer::ArtifactAccess::Unavailable)
+  end
+
+  it 'rebuilds damaged or stale indexes instead of accepting unverified IDs' do
+    index = SequenceServer::ReportHitIds.new(job)
+    expected = index.fetch
+    cache = File.join(@dir, SequenceServer::ReportHitIds::FILENAME)
+    record = JSON.parse(File.read(cache))
+    record['ids'] << 'absent'
+    File.write(cache, JSON.generate(record))
+    expect(retriever).not_to receive(:new)
+    expect { SequenceServer::MatchedFasta.records(job, ['absent']) }
+      .to raise_error(SequenceServer::ArtifactAccess::Unavailable)
+    File.write(cache, '{truncated')
+    expect(index.fetch).to eq(expected)
+    File.write(File.join(@dir, SequenceServer::BLAST::Formatter.filename('xml')), 'updated')
+    expect(index.fetch).to eq(expected)
+    expect(SequenceServer::BLAST::Report).to have_received(:new).with(job).exactly(4).times
+  end
+
+  it 'does not persist a partial index or block selection when the cache cannot be written' do
+    allow(SequenceServer::Consistency.store).to receive(:atomic_write).and_raise(Errno::ENOSPC)
+    expect(SequenceServer.logger).to receive(:warn).with(/cache report hit IDs/)
+    sequence = SequenceServer::Sequence.new(nil, 'good', 'good', 'Example', 'AAA')
+    allow(retriever).to receive(:new).and_return(double(sequences: [sequence]))
+    expect(SequenceServer::MatchedFasta.records(job, ['good'])).to eq([sequence.info])
+    expect(File).not_to exist(File.join(@dir, SequenceServer::ReportHitIds::FILENAME))
+  end
+
+  it 'checks the release even on a hit in a warm ID index' do
+    SequenceServer::ReportHitIds.new(job).fetch
+    allow(SequenceServer::ArtifactAccess).to receive(:ensure_generation!)
+      .and_raise(SequenceServer::ArtifactAccess::Unavailable)
+    expect(retriever).not_to receive(:new)
+    expect { SequenceServer::MatchedFasta.records(job, ['good']) }
+      .to raise_error(SequenceServer::ArtifactAccess::Unavailable)
+    expect(SequenceServer::BLAST::Report).to have_received(:new).once
   end
 
   it 'reports an incomplete batch and leaves the complete artifact absent' do

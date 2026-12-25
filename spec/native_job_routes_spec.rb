@@ -92,6 +92,16 @@ RSpec.describe 'native production search and reports' do
     data = JSON.parse(last_response.body)
     ids = data.fetch('queries').flat_map { |q| q.fetch('hits').map { |hit| hit.fetch('id') } }.uniq
     expect(ids).not_to be_empty
+    # Rendering populated the index. Neither selecting individual hits nor
+    # generating the complete FASTA should parse the report again.
+    expect(SequenceServer::BLAST::Report).not_to receive(:new)
+    get '/get_sequence/', job_id: id, sequence_ids: ids.first
+    expect(last_response.status).to eq(200), last_response.body
+    post '/get_sequence', job_id: id, sequence_ids: ids.first, _csrf: @token
+    expect(last_response.status).to eq(200), last_response.body
+    expect(last_response.body).to start_with(">#{ids.first} ")
+    get '/get_sequence/', job_id: id, sequence_ids: 'not-a-report-hit'
+    expect(last_response.status).to eq(409)
     %w[xml std_tsv full_tsv pairwise matched_fasta].each do |type|
       get "/download/#{id}.#{type}"
       expect(last_response.status).to eq(200), "#{type}: #{last_response.body}"
@@ -106,6 +116,8 @@ RSpec.describe 'native production search and reports' do
       'databases' => { @database.name => 'fixture:new:bbbbbbbbbbbbbbbb' }
     }, kind: :session_map)
     get "/#{id}.json"
+    expect(last_response.status).to eq(409)
+    get '/get_sequence/', job_id: id, sequence_ids: ids.first
     expect(last_response.status).to eq(409)
   end
 end

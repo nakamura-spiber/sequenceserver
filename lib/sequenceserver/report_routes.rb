@@ -19,7 +19,7 @@ module SequenceServer
       record = ArtifactAccess.readiness(job)
       report = build_report(job) unless record
       warn_if_large(job) { record ? ArtifactAccess.saved_xml_size(job, record) : report.xml_file_size }
-      return report.to_json if report
+      return serialize_report(report) if report
 
       stream_report(ArtifactAccess.open_ready(job, record, 'json'), 'json')
     end
@@ -41,12 +41,21 @@ module SequenceServer
       report
     end
 
+    def serialize_report(report)
+      json = report.to_json
+      # Report#queries is already populated. A first "View sequence" click
+      # should not have to parse the XML and TSV a second time.
+      job = report.job
+      ReportHitIds.new(job).fetch { report } if Consistency.managed? && !imported_xml(job)
+      json
+    end
+
     def imported_xml(job)
       job.imported_xml_file if job.respond_to?(:imported_xml_file)
     end
 
     def open_report(job, type)
-      return StringIO.new(build_report(job).to_json) if type == 'json'
+      return StringIO.new(serialize_report(build_report(job))) if type == 'json'
 
       if (xml = imported_xml(job))
         halt 404 unless type == 'xml'

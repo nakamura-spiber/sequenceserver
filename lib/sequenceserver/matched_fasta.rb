@@ -2,6 +2,7 @@
 
 require 'sequenceserver/artifact_access'
 require 'sequenceserver/sequence'
+require 'sequenceserver/report_hit_ids'
 
 module SequenceServer
   # A complete artifact is published only by the full download path. Individual
@@ -44,10 +45,7 @@ module SequenceServer
     end
 
     def self.report_ids(job)
-      report = BLAST::Report.new(job)
-      fail ArtifactAccess::Unavailable unless report.done?
-
-      report.queries.flat_map { |query| query.hits.map(&:id) }.uniq
+      ReportHitIds.new(job).fetch
     end
 
     def self.retrieve(job, ids)
