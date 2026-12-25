@@ -49,6 +49,7 @@ module SequenceServer
     configure do
       mime_type :fasta, 'text/fasta'
       mime_type :fa, 'text/fasta'
+      mime_type :asn, 'application/octet-stream'
     end
 
     configure do
@@ -159,7 +160,7 @@ module SequenceServer
 
     # Download BLAST report in various formats.
     get '/download/:jid.:type' do |jid, type|
-      halt 404, { error: 'Unsupported report type' }.to_json unless Consistency::REQUIRED_REPORTS.include?(type)
+      halt 404, { error: 'Unsupported report type' }.to_json unless downloadable_report?(type)
       job = finished_job(jid)
       Consistency.store.with_job(job.id, timeout: 30) do
         job.raise!

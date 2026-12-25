@@ -11,6 +11,10 @@ module SequenceServer
       'xml' => 'Results in XML', 'pairwise' => 'Pairwise'
     }.freeze
 
+    def downloadable_report?(type)
+      Consistency::REQUIRED_REPORTS.include?(type) || (!Consistency.managed? && BLAST::OUTFMT.key?(type))
+    end
+
     def report_json(job)
       record = ArtifactAccess.readiness(job)
       report = build_report(job) unless record
