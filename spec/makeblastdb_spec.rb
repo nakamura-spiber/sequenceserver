@@ -153,6 +153,21 @@ module SequenceServer
     end
 
     describe '#make_blast_database' do
+      it 'prints captured progress and warnings on success and preserves both files' do
+        Dir.mktmpdir do |dir|
+          input = File.join(dir, 'sample.fa')
+          allow(SequenceServer).to receive(:sys).and_wrap_original do |original, _command, options|
+            script = 'puts "Example progress"; warn "Example warning"'
+            original.call([RbConfig.ruby, '-e', script], options)
+          end
+          expect do
+            makeblastdb.send(:_make_blast_database, input, 'test', 'Fixture', '')
+          end.to output("Example progress\nExample warning\n").to_stdout
+          expect(File.read("#{input}.makeblastdbstdout")).to eq("Example progress\n")
+          expect(File.read("#{input}.makeblastdbstderr")).to eq("Example warning\n")
+        end
+      end
+
       context 'duplicate sequence ids' do
         before do
           FileUtils.rm_rf(disposable_database_dir)
