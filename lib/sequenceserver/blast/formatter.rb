@@ -75,7 +75,7 @@ module SequenceServer
           begin
             command = ['blast_formatter', '-archive', job.stdout,
                        '-outfmt', [format, specifiers].compact.join(' ')]
-            sys(command, path: config[:bin], dir: DOTDIR, stdout: temp.path)
+            sys(command, path: config[:bin], dir: Consistency.store.job_root, stdout: temp.path)
             File.open(temp.path, File::RDONLY) { |file| file.fsync }
             File.rename(temp.path, filepath)
             File.open(job.dir, File::RDONLY) { |directory| directory.fsync }

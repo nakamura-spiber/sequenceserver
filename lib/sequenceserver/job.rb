@@ -18,6 +18,10 @@ module SequenceServer
     ID_PATTERN = %r{\A#{ID_SEGMENT}(/#{ID_SEGMENT})*\z}
 
     class << self
+      def root
+        Consistency.store.job_root
+      end
+
       # Validation happens before locking and creates no job directory.
       # Admission remains held through complete publication and enqueueing.
       def create(params)
@@ -60,18 +64,18 @@ module SequenceServer
       def fetch(id)
         return nil unless id.to_s.match?(ID_PATTERN)
 
-        job_file = File.join(DOTDIR, id, 'job.yaml')
+        job_file = File.join(root, id, 'job.yaml')
         return nil unless File.file?(job_file)
         return if !Consistency.managed? && managed_directory?(id)
 
-        bytes = File.open(job_file, File::RDONLY | File::NOFOLLOW, &:read)
+        bytes = Consistency.store.read_job_file(job_file)
         job = YAML.safe_load(bytes, permitted_classes: serializable_classes)
         return unless job.is_a?(Job) && job.id == id
 
         # Recovery must verify the same bytes we deserialized under the lock.
         yield bytes if block_given?
         job
-      rescue Errno::ENOENT
+      rescue Errno::ENOENT, Errno::ELOOP, Consistency::InvalidRecord
         nil
       end
 
@@ -80,13 +84,14 @@ module SequenceServer
         Consistency.store.with_job(id) do
           return if !Consistency.managed? && managed_directory?(id)
 
-          FileUtils.rm_r(File.join(DOTDIR, id)) if File.directory?(File.join(DOTDIR, id))
+          path = File.join(root, id)
+          FileUtils.rm_r(path) if File.directory?(path)
         end
       end
 
       def all
-        Dir["#{DOTDIR}/**/job.yaml"].filter_map do |file|
-          relative = File.dirname(file).delete_prefix("#{DOTDIR}/")
+        Dir.glob('**/job.yaml', base: root).filter_map do |file|
+          relative = File.dirname(file)
           begin
             fetch(relative)
           rescue StandardError
@@ -127,7 +132,7 @@ module SequenceServer
 
       # Never apply standalone retention or sharing to a worker snapshot.
       def managed_directory?(id)
-        path = File.join(DOTDIR, id, '.blast')
+        path = File.join(root, id, '.blast')
         File.exist?(path) || File.symlink?(path)
       end
 
@@ -150,14 +155,15 @@ module SequenceServer
 
       @submitted_at = Time.now
       production = self.class.production_creation?
-      final = File.join(DOTDIR, id)
-      staging = File.join(DOTDIR, ".staging-#{id}-#{SecureRandom.hex(8)}")
+      root = self.class.root
+      final = File.join(root, id)
+      staging = File.join(root, ".staging-#{id}-#{SecureRandom.hex(8)}")
       contexts = Thread.current[:sequenceserver_job_directories] ||= {}
       Consistency.store.with_job(id) do
         raise Errno::EEXIST, 'job already exists' if File.exist?(final) || File.symlink?(final)
 
         begin
-          mkdir_p(DOTDIR)
+          mkdir_p(root)
           Dir.mkdir(staging, 0o700)
           contexts[object_id] = staging
           yield if block_given?
@@ -175,7 +181,7 @@ module SequenceServer
           end
           save
           File.rename(staging, final)
-          File.open(DOTDIR, File::RDONLY) { |directory| directory.fsync }
+          File.open(root, File::RDONLY, &:fsync)
         rescue Errno::ENOSPC
           raise SystemError, 'Not enough disk space to start a new job'
         rescue Errno::EACCES
@@ -222,7 +228,7 @@ module SequenceServer
 
     def dir
       contexts = Thread.current[:sequenceserver_job_directories]
-      contexts && contexts[object_id] || File.join(DOTDIR, id)
+      contexts && contexts[object_id] || File.join(self.class.root, id)
     end
 
     # Used by the startup marker, never changes stderr or a finished job.

@@ -356,15 +356,22 @@ module SequenceServer
 
     # The paths are trusted process configuration, never request parameters.
     class Store
-      attr_reader :control_root, :lock_root
+      attr_reader :control_root, :lock_root, :job_root
 
       def self.standalone(root)
-        new(control_root: nil, lock_root: File.join(root, '.locks'))
+        new(control_root: nil, lock_root: File.join(root, '.locks'), job_root: root)
       end
 
-      def initialize(control_root: '/run/blast/control', lock_root: '/run/blast/locks/jobs')
+      def initialize(control_root: '/run/blast/control', lock_root: '/run/blast/locks/jobs', job_root: nil)
+        job_root ||= DOTDIR if defined?(DOTDIR)
+        if job_root
+          @configured_root = absolute_root!(job_root)
+          # The user's home or job root may be a link. Pin it once, before
+          # creating locks or jobs. A first launch may need to create the root.
+          @job_root = resolve_job_root(@configured_root)
+        end
         @control_root = absolute_root!(control_root) unless control_root.nil?
-        @lock_root = absolute_root!(lock_root)
+        @lock_root = job_path(absolute_root!(lock_root))
       end
 
       def managed?
@@ -434,6 +441,11 @@ module SequenceServer
 
       def read_json(path, kind:)
         Consistency.validate(Consistency.parse_json(read_regular(path)), kind)
+      end
+
+      # Job YAML and derived report data can exceed the metadata size limit.
+      def read_job_file(path)
+        open_regular(path, &:read)
       end
 
       def atomic_json(path, record, kind:)
@@ -515,6 +527,22 @@ module SequenceServer
         File.expand_path(path)
       end
 
+      def resolve_job_root(path)
+        File.realpath(path)
+      rescue Errno::ENOENT
+        raise if File.symlink?(path)
+
+        File.join(resolve_job_root(File.dirname(path)), File.basename(path))
+      end
+
+      # Translate only the exact configured prefix. Never resolve links in
+      # job-controlled components, including .locks and .blast.
+      def job_path(path)
+        return path unless @configured_root && path.start_with?("#{@configured_root}/")
+
+        File.join(job_root, path.delete_prefix("#{@configured_root}/"))
+      end
+
       def state
         current = Thread.current[:sequenceserver_consistency_locks]
         unless current && current[:pid] == Process.pid
@@ -535,7 +563,7 @@ module SequenceServer
         if kind == :admission && held.any? { |item| item[:kind] == :job }
           raise LockOrderError, 'admission lock must precede job lock'
         end
-        safe_parent!(path)
+        path = safe_parent!(path)
         flags = (create ? File::RDWR | File::CREAT : File::RDONLY) | File::NOFOLLOW | File::NONBLOCK
         file = File.open(path, flags, 0o600)
         begin
@@ -564,19 +592,27 @@ module SequenceServer
       end
 
       def safe_parent!(path)
-        expanded = File.expand_path(path)
+        expanded = job_path(File.expand_path(path))
         Pathname.new(File.dirname(expanded)).ascend do |ancestor|
           stat = File.lstat(ancestor.to_s)
           raise InvalidRecord, 'unsafe parent directory' unless stat.directory? && !stat.symlink?
+
+          break if ancestor.to_s == job_root
         end
         expanded
       end
 
-      def read_regular(path, limit: MAX_RECORD_BYTES)
-        safe_parent!(path)
+      def open_regular(path)
+        path = safe_parent!(path)
         File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
-          raise InvalidRecord, 'record is not a regular file' unless file.stat.file?
+          fail InvalidRecord, 'record is not a regular file' unless file.stat.file?
 
+          yield file
+        end
+      end
+
+      def read_regular(path, limit: MAX_RECORD_BYTES)
+        open_regular(path) do |file|
           bytes = file.read(limit + 1) || ''.b
           raise InvalidRecord, 'record exceeds size limit' if bytes.bytesize > limit
 
@@ -612,11 +648,10 @@ module SequenceServer
 
       def safe_artifact_path(job_dir, relative)
         Consistency.relative_path!(relative)
-        root = File.expand_path(job_dir)
-        path = File.join(root, relative)
-        safe_parent!(path)
-        raise InvalidRecord, 'artifact escaped job' unless File.realpath(File.dirname(path)).start_with?(root + '/') ||
-                                                                    File.realpath(File.dirname(path)) == root
+        root = job_path(File.expand_path(job_dir))
+        path = safe_parent!(File.join(root, relative))
+        parent = File.realpath(File.dirname(path))
+        fail InvalidRecord, 'artifact escaped job' unless parent == root || parent.start_with?("#{root}/")
 
         path
       end

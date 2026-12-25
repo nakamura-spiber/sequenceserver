@@ -52,9 +52,9 @@ ACDEFGHIKLMNPQRSTVWY' } }
       File.write(File.join(@control, 'admission.lock'), '')
       File.write(File.join(@control, 'admission'), 'open')
       @previous_store = contract.store
+      stub_const('SequenceServer::DOTDIR', @jobs)
       @store = contract::Store.new(control_root: @control, lock_root: @locks)
       contract.store = @store
-      stub_const('SequenceServer::DOTDIR', @jobs)
       @store.atomic_json(
         File.join(@control, 'releases.json'),
         { 'schema_version' => 1,

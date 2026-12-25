@@ -30,7 +30,7 @@ RSpec.describe 'Imported XML reports' do
       store = if mode == 'managed'
                 SequenceServer::Consistency::Store.new(control_root: @root, lock_root: @root)
               else
-                SequenceServer::Consistency::Store.standalone(@root)
+                SequenceServer::Consistency::Store.standalone(SequenceServer::DOTDIR)
               end
       allow(SequenceServer::Consistency).to receive(:store).and_return(store)
       get "/#{job.id}.json"
