@@ -1,10 +1,12 @@
 require 'rackup/handler/webrick'
 require 'sequenceserver/access_log'
+require 'sequenceserver/consistency'
 
 module SequenceServer
   # Simple wrapper around WEBrick and Rack::Handler::WEBrick to host
   # SequenceServer standalone.
   class Server
+    # Managed workers collect one structured record per request, without queries.
     class LoggedHTTPServer < WEBrick::HTTPServer
       def access_log(_config, request, response)
         SequenceServer::AccessLog.write($stdout, request, response)
@@ -19,6 +21,7 @@ module SequenceServer
 
     def initialize(app)
       @app = app
+      @managed = Consistency.managed?
     end
 
     attr_reader :app
@@ -28,7 +31,7 @@ module SequenceServer
     # privilege.
     def start
       setup_signal_handlers
-      @server = LoggedHTTPServer.new(options)
+      @server = server_class.new(options)
       @server.mount '/', Rackup::Handler::WEBrick, app
       @server.start
     end
@@ -39,21 +42,27 @@ module SequenceServer
     end
 
     # Options Hash passed to WEBrick::HTTPServer.
-    # rubocop:disable Metrics/AbcSize
     def options
-      @options ||= {
-        BindAddress:      app.config[:host],
-        Port:             app.config[:port],
-        StartCallback:    proc { app.on_start },
-        StopCallback:     proc { app.on_stop  },
-        OutputBufferSize: 5,
-        AccessLog:        [],
-        Logger:           WEBrick::Log.new('/dev/null')
-      }
+      @options ||= begin
+        config = app.config
+        logdev = $stderr if !@managed && app.verbose?
+        {
+          BindAddress: config[:host],
+          Port: config[:port],
+          StartCallback: proc { app.on_start },
+          StopCallback: proc { app.on_stop },
+          OutputBufferSize: 5,
+          AccessLog: logdev ? [[logdev, WEBrick::AccessLog::COMMON_LOG_FORMAT]] : [],
+          Logger: WEBrick::Log.new(logdev || File::NULL)
+        }
+      end
     end
-    # rubocop:enable Metrics/AbcSize
 
     private
+
+    def server_class
+      @managed ? LoggedHTTPServer : WEBrick::HTTPServer
+    end
 
     def setup_signal_handlers
       %i[INT TERM].each do |sig|
@@ -61,10 +70,6 @@ module SequenceServer
           stop
         end
       end
-    end
-
-    def logdev
-      @logdev ||= app.verbose? ? STDERR : '/dev/null'
     end
   end
 end
