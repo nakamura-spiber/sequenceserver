@@ -121,3 +121,20 @@ test('network rejection displays an honest unconfirmed-submission message and hi
     expect(open).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+test.each([
+    [400, { title: 'Input error', message: 'See <a>details</a>', more_info: 'Unsupported or duplicate BLAST option -outfmt' },
+        'Unsupported or duplicate BLAST option -outfmt'],
+    [422, { message: 'Invalid <strong>database</strong>' }, 'Invalid <strong>database</strong>'],
+    [500, { message: 'Private server details' }, 'Search submission could not be confirmed.']
+])('shows the appropriate message for HTTP %s without losing the form', async (status, error, expected) => {
+    fetch.mockResolvedValue({ status, redirected: false, json: async () => error });
+    const view = await enteredForm();
+    fireEvent.submit(view.form);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(expected);
+    expect(alert.querySelector('a, strong')).toBeNull();
+    expect(alert).not.toHaveTextContent('Private server details');
+    expectRetained(view);
+    expect(open).not.toHaveBeenCalled();
+});

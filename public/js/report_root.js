@@ -47,6 +47,7 @@ class Page extends Component {
                     the Report component to render itself in. */}
                 <div className="mx-auto">
                     <Report
+                        standalone={this.props.standalone}
                         showSequenceModal={(_) => this.showSequenceModal(_)}
                         getCharacterWidth={() => this.getCharacterWidth()}
                         showErrorModal={(...args) => this.showErrorModal(...args)}
@@ -73,5 +74,6 @@ class Page extends Component {
 }
 
 
-const root = createRoot(document.getElementById('view'));
-root.render(<Page />);
+const view = document.getElementById('view');
+const root = createRoot(view);
+root.render(<Page standalone={view.dataset.jobMode === 'standalone'} />);

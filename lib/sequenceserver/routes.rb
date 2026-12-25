@@ -12,6 +12,7 @@ require 'sequenceserver/sequence_routes'
 require 'sequenceserver/artifact_access'
 require 'sequenceserver/matched_fasta'
 require 'sequenceserver/report_routes'
+require 'sequenceserver/cloud_share'
 require 'rack/csrf'
 
 module SequenceServer
@@ -164,6 +165,13 @@ module SequenceServer
         job.raise!
         download_report(job, type)
       end
+    end
+
+    helpers CloudShare
+
+    post '/cloud_share' do
+      content_type :json
+      share_report
     end
 
     error Consistency::AdmissionClosed do

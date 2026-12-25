@@ -10,7 +10,8 @@ module SequenceServer
       Database.clear
     end
 
-    it 'prints startup addresses without a reverse DNS lookup' do
+    it 'prints managed startup addresses without a reverse DNS lookup' do
+      allow(Consistency).to receive(:managed?).and_return(true)
       allow(SequenceServer).to receive(:server_url).and_return('http://127.0.0.1:4567')
       allow(SequenceServer).to receive(:ip_address).and_return('192.0.2.1')
       allow(SequenceServer).to receive(:config).and_return(port: 4567)
@@ -20,6 +21,20 @@ module SequenceServer
       expect { SequenceServer.on_start }.to output(
         a_string_including('SequenceServer is ready.', 'http://192.0.2.1:4567')
       ).to_stdout
+    end
+
+    it 'shows the hostname when available at standalone startup' do
+      allow(SequenceServer).to receive(:server_url).and_return('http://127.0.0.1:4567')
+      allow(SequenceServer).to receive(:ip_address).and_return('192.0.2.1')
+      allow(SequenceServer).to receive(:config).and_return(port: 4567)
+      allow(SequenceServer).to receive(:open_in_browser)
+      expect(SequenceServer).to receive(:hostname).once.and_return('local.example')
+      expect { SequenceServer.on_start }.to output(a_string_including('http://local.example:4567')).to_stdout
+    end
+
+    it 'still offers the normal setup path when the executable cannot be started' do
+      allow(SequenceServer).to receive(:sys).and_raise(Errno::ENOENT)
+      expect { SequenceServer.init }.to raise_error(BLAST_NOT_INSTALLED_OR_NOT_EXECUTABLE)
     end
 
     # bin, if set, should be a _directory_ that exists

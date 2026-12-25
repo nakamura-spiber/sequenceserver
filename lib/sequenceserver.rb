@@ -148,6 +148,8 @@ module SequenceServer
         puts '   To share your setup, try one of the following addresses. These'
         puts '   may only work within your home, office, or university network.'
         puts "     -  http://#{ip_address}:#{config[:port]}"
+        local_name = hostname unless Consistency.managed?
+        puts "     -  http://#{local_name}:#{config[:port]}" if local_name
         puts '   To share your setup with anyone in the world, ask your IT team'
         puts '   for a public IP address or consider the SequenceServer cloud'
         puts '   hosting service: https://sequenceserver.com/cloud'
@@ -259,7 +261,7 @@ module SequenceServer
     def assert_blast_installed_and_compatible
       begin
         out, = sys('blastdbcmd -version', path: config[:bin])
-      rescue CommandFailed
+      rescue CommandFailed, Errno::ENOENT, Errno::EACCES
         fail BLAST_NOT_INSTALLED_OR_NOT_EXECUTABLE
       end
       version = out.split[1]

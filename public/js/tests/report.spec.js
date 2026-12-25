@@ -57,6 +57,19 @@ describe('REPORT PAGE', () => {
         expect(showErrorModal).toHaveBeenCalledTimes(1);
     });
 
+    it('stops loading and shows the saved-report error when the server returns 409', async () => {
+        const showErrorModal = jest.fn();
+        const responseJSON = { title: 'Saved results unavailable', message: 'Please contact the administrator.' };
+        setMockJSONResult({ status: 409, responseJSON });
+        await act(async () => {
+            render(<Report showErrorModal={showErrorModal} />);
+        });
+        expect(showErrorModal).toHaveBeenCalledWith(responseJSON);
+        expect(screen.getByRole('alert')).toHaveTextContent(responseJSON.message);
+        expect(screen.queryByRole('heading', { name: 'BLAST-ing' })).toBeNull();
+        expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
     it('it should render the report page correctly if there\'s a response provided', async () => {
         setMockJSONResult({ status: 200, responseJSON: shortResponseJSON });
 
@@ -70,6 +83,21 @@ describe('REPORT PAGE', () => {
     });
 
     describe('SIDEBAR', () => {
+        it('keeps managed results local even when a saved report enabled cloud sharing', () => {
+            render(<Sidebar data={shortResponseJSON} cloudSharingEnabled standalone={false} />);
+            expect(screen.getByRole('button', { name: 'Copy URL to clipboard' })).toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: 'Share to cloud' })).toBeNull();
+            expect(screen.queryByRole('link', { name: 'Send by email' })).toBeNull();
+        });
+
+        it('restores standalone cloud or email sharing according to the server setting', () => {
+            const { rerender } = render(<Sidebar data={shortResponseJSON} standalone cloudSharingEnabled />);
+            expect(screen.getByRole('button', { name: 'Share to cloud' })).toBeInTheDocument();
+            rerender(<Sidebar data={shortResponseJSON} standalone cloudSharingEnabled={false} />);
+            expect(screen.getByRole('link', { name: 'Send by email' })).toHaveAttribute('href', expect.stringMatching(/^mailto:/));
+            expect(screen.getByRole('button', { name: 'Copy URL to clipboard' })).toBeInTheDocument();
+        });
+
         it('should render the sidebar component with correct heading', () => {
             setMockJSONResult({ status: 200, responseJSON: shortResponseJSON });
             const { queries, program, querydb } = shortResponseJSON;

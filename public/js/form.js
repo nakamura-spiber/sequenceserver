@@ -7,6 +7,26 @@ import _ from 'underscore';
 import { Options } from 'options';
 import QueryStats from 'query_stats';
 
+async function submissionErrorMessage(response) {
+    const rejected = response.status >= 400 && response.status < 500;
+    if (!rejected && response.status !== 503) {
+        return 'Search submission could not be confirmed. Check existing results before trying again.';
+    }
+
+    try {
+        const error = await response.json();
+        // InputError puts the rejected option in more_info and general help in message.
+        const details = rejected && error.title === 'Input error' ? error.more_info : null;
+        const message = [details, error.message].find(value => typeof value === 'string' && value.trim());
+        if (message) return message;
+    } catch (_) {
+        // Do not render an HTML proxy response as a form error.
+    }
+    return rejected
+        ? 'The search was rejected. Check your input and try again.'
+        : 'The search environment is not accepting searches. Your search was not submitted.';
+}
+
 /**
  * Search form.
  *
@@ -149,19 +169,7 @@ export class Form extends Component {
                 return;
             }
 
-            let message = 'Search submission could not be confirmed. Check existing results before trying again.';
-            if (res.status === 503) {
-                message = 'The search environment is not accepting searches. Your search was not submitted.';
-                try {
-                    const error = await res.json();
-                    if (error && typeof error.message === 'string' && error.message.trim()) {
-                        message = error.message;
-                    }
-                } catch (_) {
-                    // A non-JSON 503 still gets the fixed admission message, never HTML.
-                }
-            }
-            this.setState({ submissionError: message });
+            this.setState({ submissionError: await submissionErrorMessage(res) });
         }).catch(() => {
             // A lost response cannot establish whether the POST created a job.
             this.setState({

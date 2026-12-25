@@ -2,6 +2,8 @@ import React, { Component } from 'react';
 import _ from 'underscore';
 
 import downloadFASTA from './download_fasta';
+import asMailtoHref from './mailto';
+import CloudShareModal from './cloud_share_modal';
 import DownloadLinks from 'download_links';
 /**
  * checks whether code is being run by jest
@@ -29,6 +31,7 @@ export default class extends Component {
         this.scrollListener = this.scrollListener.bind(this);
         this.copyURL = this.copyURL.bind(this);
         this.sharingPanelJSX = this.sharingPanelJSX.bind(this);
+        this.cloudShareModal = React.createRef();
         this.timeout = null;
         this.queryElems = [];
         this.state = {
@@ -389,12 +392,34 @@ export default class extends Component {
     }
 
     sharingPanelJSX() {
+        const { standalone, cloudSharingEnabled, data } = this.props;
+        // The server-rendered mode takes precedence over a saved JSON flag.
+        if (standalone && cloudSharingEnabled) {
+            return (
+                <div className="sharing-panel mt-2.5">
+                    <button className="text-sm text-seqblue hover:text-seqorange"
+                        onClick={() => this.cloudShareModal.current.show()}>
+                        <i className="fa fa-cloud mr-1"></i>Share to cloud
+                    </button>
+                    <CloudShareModal ref={this.cloudShareModal} jobId={data.search_id}
+                        querydb={data.querydb} program={data.program} queryLength={data.queries.length} />
+                </div>
+            );
+        }
+
         return (
             <div className="local-link-panel mt-2.5">
                 <button id="copyURL" className="text-sm text-seqblue hover:text-seqorange" onClick={this.copyURL}>
                     Copy URL to clipboard
                 </button>
                 <span id="tooltip" className="hidden text-sm">Copied!</span>
+                {standalone && (
+                    <a id="sendEmail" className="block text-sm text-seqblue hover:text-seqorange"
+                        href={asMailtoHref(data.querydb, data.program, data.queries.length, window.location.href)}
+                        target="_blank" rel="noopener noreferrer">
+                        <i className="fa fa-envelope mr-1"></i>Send by email
+                    </a>
+                )}
             </div>
         );
     }

@@ -33,7 +33,7 @@ export default class CloudShareModal extends React.Component {
     e.preventDefault();
 
     const { email } = this.state;
-    const jobId = this.getJobIdFromPath();
+    const jobId = this.props.jobId || window.location.pathname.split('/').filter(Boolean).pop();
 
     this.setState({ formState: 'loading' });
 
@@ -43,10 +43,11 @@ export default class CloudShareModal extends React.Component {
     };
 
     try {
-      const response = await fetch('/cloud_share', {
+      const response = await fetch('cloud_share', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json'
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': document.querySelector('meta[name="_csrf"]')?.content || ''
         },
         body: JSON.stringify(requestData)
       });
@@ -70,12 +71,6 @@ export default class CloudShareModal extends React.Component {
         errorMessages: [error.message]
       });
     }
-  }
-
-  getJobIdFromPath = () => {
-    const regex = /\/([^/]+)(?:\/|#|\?|$)/;
-    const match = window.location.pathname.match(regex);
-    return match ? match[1] : match;
   }
 
   show = () => {

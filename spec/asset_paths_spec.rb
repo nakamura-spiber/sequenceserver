@@ -45,6 +45,15 @@ RSpec.describe 'Search and report assets' do
     expect(page_assets('/tools/demo/')).to include("/proxied/css/app.min.css?v=#{revision}")
   end
 
+  it 'keeps the upstream update check in standalone mode and suppresses it for managed deployments' do
+    allow(SequenceServer).to receive(:config).and_return(frame_options: nil, check_for_updates: true)
+    get '/tools/demo/'
+    expect(last_response.body).to include('updates.sequenceserver.com')
+    allow(SequenceServer::Consistency).to receive(:managed?).and_return(true)
+    get '/tools/demo/'
+    expect(last_response.body).not_to include('updates.sequenceserver.com')
+  end
+
   it 'respects a separate asset prefix and falls back to the version without a build revision' do
     allow(SequenceServer::Routes).to receive(:root_path_prefix).and_return('/proxied')
     allow(SequenceServer::Routes).to receive(:asset_prefix).and_return('/static/')

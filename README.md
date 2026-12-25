@@ -29,6 +29,10 @@ If you want to run SequenceServer directly from source code, please see
 under `~/.sequenceserver` and uses the configured local databases. Finished
 jobs expire after `job_lifetime` minutes (43,200 by default, or 30 days).
 Set it to `Infinity` to retain them. No external controller is required.
+Standalone keeps the upstream cloud sharing option and version check.
+An upload requires a user to submit the sharing form. Set
+`cloud_share_url: disabled` for local copy and email links, and
+`check_for_updates: false` to turn off the browser's version check.
 
 **Managed deployments must opt in before upgrading.** Start the server with
 `bundle exec bin/sequenceserver --job-mode managed`, set
@@ -42,6 +46,8 @@ an `admission` file containing exactly `open` when searches are allowed, and a
 `/run/blast/locks/jobs` directory. Missing controls trigger a startup warning
 and prevent new submissions. Managed mode never falls back to standalone.
 Verified saved reports can still be read without the current release map.
+Managed pages offer only local link copying. Cloud uploads, email links
+and update requests stay disabled regardless of the saved report settings.
 Only a committed snapshot's expiry authorizes cleanup. The managed recovery
 command `sequenceserver-mark-unfinished` always uses the worker locks.
 

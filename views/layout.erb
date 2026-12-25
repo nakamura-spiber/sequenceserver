@@ -28,13 +28,14 @@
 
         <div class="flex-grow"></div>
         <ul class="flex space-x-2">
-          <li>
-            <a
-              href="https://sequenceserver.com/progress-on-BLAST-interface/"
-              class="underline text-seqblue"
-              target="_blank">
-            </a>
-          </li>
+          <% check_for_updates = !SequenceServer::Consistency.managed? && SequenceServer.config[:check_for_updates] %>
+          <% if check_for_updates %>
+            <li>
+              <a href="https://sequenceserver.com/progress-on-BLAST-interface/"
+                 class="underline text-seqblue" data-update-check data-version="<%= SequenceServer::VERSION %>"
+                 target="_blank"></a>
+            </li>
+          <% end %>
           <li>
             <a
               class="text-seqblue flex items-center text-sm md:text-base hover:text-seqorange"
@@ -101,7 +102,56 @@
         </a>
       </p>
   </div>
+  <% if check_for_updates %>
+  <script>
+    document.addEventListener('DOMContentLoaded', function() {
 
+      function suggestNewVersion(element, version) {
+        element.textContent = `New version v${version} is available`;
+        console.log(`New SequenceServer version available ${version}. Please consider updating.`)
+      }
 
+      const element = document.querySelector('[data-update-check]');
+      const currentVersion = element.getAttribute('data-version');
+      const cachedVersion = document.cookie.split(';').find((item) => item.trim().startsWith('newVersion='));
+      const upToDate = document.cookie.split(';').find((item) => item.trim().startsWith('versionIsLatest='));
+      if (upToDate) {
+        console.log('SequenceServer is up to date');
+        return;
+      }
+      if (cachedVersion) {
+        const newVersion = cachedVersion.split('=')[1];
+        if (newVersion !== currentVersion) {
+          suggestNewVersion(element, newVersion);
+        }
+        return;
+      }
+      console.log('Checking for new SequenceServer version...')
+      fetch(`https://updates.sequenceserver.com/?version=${currentVersion}`)
+        .then(response => {
+          if (response.ok) {
+            return response.json();
+          } else {
+            console.error('Failed to check for new SequenceServer version')
+          }
+        })
+        .then(data => {
+          const date = new Date();
+          date.setTime(date.getTime() + (24 * 60 * 60 * 1000));
+          const expires = "; expires=" + date.toUTCString();
+
+          if (data.update_available) {
+            const newVersion = data.new_version;
+            document.cookie = `newVersion=${newVersion}${expires}; path=/`;
+            suggestNewVersion(element, newVersion);
+          } else {
+            console.log('SequenceServer is up to date');
+            document.cookie = `versionIsLatest=true${expires}; path=/`;
+          }
+        })
+        .catch(() => {});
+    });
+  </script>
+  <% end %>
 </body>
 </html>

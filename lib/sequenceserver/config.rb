@@ -25,6 +25,7 @@ module SequenceServer
       unless %w[standalone managed].include?(@data[:job_mode])
         fail ArgumentError, 'job_mode must be standalone or managed'
       end
+
       validate_presets! if @data[:job_mode] == 'managed'
 
       return unless @upgraded
@@ -152,6 +153,7 @@ module SequenceServer
         num_jobs: 1,
         job_mode: 'standalone',
         job_lifetime: 43_200,
+        check_for_updates: true,
         # Set cloud_share_url to 'disabled' to disable the cloud sharing feature
         cloud_share_url: 'https://share.sequenceserver.com/api/v1/shared-job',
         # Warn in the UI before rendering results larger than this value

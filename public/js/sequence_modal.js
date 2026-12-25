@@ -67,8 +67,16 @@ export default class SequenceModal extends React.Component {
   async loadJSON(url) {
     // Fetch sequence and update state.
     try {
-      const response = await fetch(url);
+      const response = await fetch(url, { headers: { Accept: 'application/json' } });
       const data = await response.json();
+      if (!response.ok) {
+        this.hide();
+        this.props.showErrorModal({
+          title: data.title || 'Sequence unavailable',
+          message: data.message || data.error || 'Unable to load this sequence.'
+        });
+        return;
+      }
       this.setState({
         sequences: data.sequences,
         error_msgs: data.error_msgs,
