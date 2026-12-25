@@ -26,7 +26,7 @@ module SequenceServer
     end
 
     it 'should have a job directory' do
-      expect("#{__dir__}/dotdir/#{my_job.id}").not_to be_empty
+      expect(File).to be_directory(File.join(DOTDIR, my_job.id))
     end
 
     it 'rejects ids that are unsafe in file paths or shell commands' do

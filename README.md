@@ -23,6 +23,31 @@ https://sequenceserver.com/ - instructions for independently installing open-sou
 If you want to run SequenceServer directly from source code, please see
 'Develop and contribute' section below.
 
+### Choosing a job mode in this fork
+
+**Standalone is the default.** SequenceServer runs its own queue, stores jobs
+under `~/.sequenceserver` and uses the configured local databases. Finished
+jobs expire after `job_lifetime` minutes (43,200 by default, or 30 days).
+Set it to `Infinity` to retain them. No external controller is required.
+
+**Managed deployments must opt in before upgrading.** Start the server with
+`bundle exec bin/sequenceserver --job-mode managed`, set
+`SEQUENCE_SERVER_JOB_MODE=managed`, or add `job_mode: managed` to the YAML
+configuration. The command line takes precedence over the environment, then
+the config file. An unrecognized mode prevents startup.
+
+The managed worker supplies a readable `/run/blast/control/admission.lock`,
+an `admission` file containing exactly `open` when searches are allowed, and a
+`releases.json` map in the same directory. It must also provide a writable
+`/run/blast/locks/jobs` directory. Missing controls trigger a startup warning
+and prevent new submissions. Managed mode never falls back to standalone.
+Verified saved reports can still be read without the current release map.
+Only a committed snapshot's expiry authorizes cleanup. The managed recovery
+command `sequenceserver-mark-unfinished` always uses the worker locks.
+
+Use separate job directories for the two modes. Standalone mode skips jobs
+with a managed `.blast` metadata directory, including during cleanup.
+
 We also offer a [hosted cloud blast service](https://sequenceserver.com) for those who prefer fully point-and-click installation and want to avoid the complexities and costs of running a server. Running the cloud service enables us to further support the development of SequenceServer. 
 
 ## Referral scheme

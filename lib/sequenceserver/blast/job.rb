@@ -46,7 +46,6 @@ module SequenceServer
             @qfile     = store('query.fa', params[:sequence])
             @databases = Database[params[:databases]]
             @advanced  = params[:advanced].to_s.strip
-            @search_parameters = OptionPolicy.parse(@method, @advanced)
             @num_threads = params[:num_threads] || config[:num_threads]
             @options = @search_parameters + ['-outfmt', '11 qcovs qcovhsp']
             # The following params are for analytics only
@@ -134,13 +133,8 @@ module SequenceServer
         validate_method params[:method]
         validate_sequences params[:sequence]
         validate_databases params[:databases]
-        @validation_program = params[:method]
-        validate_options params[:advanced]
+        @search_parameters = parse_options(params[:method], params[:advanced])
         validate_num_threads params[:num_threads]
-      end
-
-      def defaults
-        " -outfmt '11 qcovs qcovhsp'"
       end
 
       def validate_method(method)
@@ -168,15 +162,26 @@ module SequenceServer
       # interference with SequenceServer operations.
       #
       # Raise InputError if an error has occurred.
-      def validate_options(options)
-        OptionPolicy.parse(@validation_program, options.to_s)
-        true
+      def parse_options(program, options)
+        return OptionPolicy.parse(program, options.to_s) if Consistency.managed?
+        return [] if options.nil?
+
+        unless options.is_a?(String) && allowed_chars.match?(options)
+          fail InputError, 'Invalid characters detected in options.'
+        end
+
+        tokens = Shellwords.split(options)
+        forbidden = tokens.find { |token| disallowed_options.match?(token) }
+        fail InputError, %(Option "#{forbidden}" is prohibited.) if forbidden
+
+        tokens
       rescue OptionPolicy::InvalidOption => error
         raise InputError, error.message
+      rescue ArgumentError
+        raise InputError, 'Invalid option quoting'
       end
 
-      # num_threads is interpolated unquoted into the shell command, so it
-      # must be a positive integer. nil means: use the configured default.
+      # nil means to use the configured default.
       def validate_num_threads(num_threads)
         return true if num_threads.nil? || num_threads.to_s.match?(/\A[1-9][0-9]*\z/)
 
@@ -184,11 +189,11 @@ module SequenceServer
       end
 
       def allowed_chars
-        /\A[a-z0-9\-_. ',]*\Z/i
+        /\A[a-z0-9\-_. '",]*\z/i
       end
 
       def disallowed_options
-        /-out|-html|-outfmt|-db |-query|-num_threads/i
+        /\A-(?:out|html|db\z|query\z|num_threads|remote|subject|import_search_strategy|export_search_strategy)/i
       end
     end
   end

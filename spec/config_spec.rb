@@ -25,6 +25,22 @@ module SequenceServer
       config[:num_threads].should eq 1
       config[:host].should eq '0.0.0.0'
       config[:port].should eq 4567
+      expect(config[:job_mode]).to eq('standalone')
+    end
+
+    it 'requires an explicit, recognized managed mode' do
+      expect(Config.new(job_mode: :managed)[:job_mode]).to eq('managed')
+      expect { Config.new(job_mode: 'manged') }.to raise_error(ArgumentError, /job_mode/)
+    end
+
+    it 'prefers a command-line mode over the environment and the environment over the file' do
+      File.write(File.join(DOTDIR, 'mode.yml'), { job_mode: 'standalone' }.to_yaml)
+      file = File.join(DOTDIR, 'mode.yml')
+      ENV['SEQUENCE_SERVER_JOB_MODE'] = 'managed'
+      expect(Config.new(config_file: file)[:job_mode]).to eq('managed')
+      expect(Config.new(config_file: file, job_mode: 'standalone')[:job_mode]).to eq('standalone')
+    ensure
+      ENV.delete('SEQUENCE_SERVER_JOB_MODE')
     end
 
     it 'symbolizes keys' do

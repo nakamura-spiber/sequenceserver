@@ -2,6 +2,7 @@ require 'simplecov'
 require 'capybara/rspec'
 require 'selenium-webdriver'
 require 'capybara-screenshot/rspec'
+require 'tmpdir'
 
 Dir[File.expand_path('spec/support/**/*.rb')].sort.each { |file| require file }
 
@@ -10,10 +11,20 @@ SimpleCov.start
 
 # Load SequenceServer in testing mode.
 ENV['RACK_ENV'] = 'test'
+ENV.delete('SEQUENCE_SERVER_JOB_MODE')
 require 'sequenceserver'
 
-# For the purpose of testing, set DOTDIR to spec/dotdir.
-SequenceServer::DOTDIR = File.join(__dir__, 'dotdir')
+# Never use a developer's job directory, config or managed worker files.
+test_root = Dir.mktmpdir('sequenceserver-spec-', File.realpath(Dir.tmpdir))
+owner = Process.pid
+at_exit { FileUtils.remove_entry(test_root) if Process.pid == owner && File.directory?(test_root) }
+SequenceServer.send(:remove_const, :DOTDIR)
+SequenceServer::DOTDIR = File.join(test_root, 'jobs')
+FileUtils.mkdir_p(SequenceServer::DOTDIR)
+FileUtils.cp_r(Dir[File.join(__dir__, 'dotdir', '{blast,diamond}_*')], SequenceServer::DOTDIR)
+SequenceServer.send(:remove_const, :DEFAULT_CONFIG_FILE)
+SequenceServer::DEFAULT_CONFIG_FILE = File.join(test_root, 'test.yml')
+File.write(SequenceServer::DEFAULT_CONFIG_FILE, { database_dir: File.join(__dir__, 'database/v5/sample') }.to_yaml)
 
 Capybara.app = SequenceServer
 Capybara.server = :webrick
@@ -78,5 +89,6 @@ RSpec.configure do |config|
 
   config.after :context do
     SequenceServer::Database.clear
+    SequenceServer::Consistency.store = SequenceServer::Consistency::Store.standalone(SequenceServer::DOTDIR)
   end
 end

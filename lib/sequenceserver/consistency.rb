@@ -5,6 +5,7 @@ require 'digest'
 require 'securerandom'
 require 'time'
 require 'pathname'
+require 'fileutils'
 
 module SequenceServer
   # Shared worker file contract. Errors deliberately omit record contents.
@@ -38,7 +39,11 @@ module SequenceServer
       attr_writer :store
 
       def store
-        @store ||= Store.new
+        @store ||= Store.standalone(DOTDIR)
+      end
+
+      def managed?
+        store.managed?
       end
 
       def valid_uuid?(value)
@@ -353,9 +358,26 @@ module SequenceServer
     class Store
       attr_reader :control_root, :lock_root
 
+      def self.standalone(root)
+        new(control_root: nil, lock_root: File.join(root, '.locks'))
+      end
+
       def initialize(control_root: '/run/blast/control', lock_root: '/run/blast/locks/jobs')
-        @control_root = absolute_root!(control_root)
+        @control_root = absolute_root!(control_root) unless control_root.nil?
         @lock_root = absolute_root!(lock_root)
+      end
+
+      def managed?
+        !control_root.nil?
+      end
+
+      # Existing reports may still be served during a worker outage.
+      def check_worker_files(logger)
+        controls = %w[admission.lock admission releases.json]
+        return if File.directory?(lock_root) && File.writable?(lock_root) &&
+                  controls.all? { |file| File.readable?(File.join(control_root, file)) }
+
+        logger.warn('Managed job control files or locks are unavailable. Check the worker before submitting searches.')
       end
 
       def with_admission(timeout: 10, &block)
@@ -363,8 +385,8 @@ module SequenceServer
       end
 
       def with_job(job_id, timeout: 30, &block)
-        Consistency.uuid!(job_id)
-        lock(File.join(lock_root, "#{job_id}.lock"), :job, timeout, true, &block)
+        FileUtils.mkdir_p(lock_root, mode: 0o700) unless managed?
+        lock(job_lock_path(job_id), :job, timeout, true, &block)
       end
 
       def admission_open?
@@ -431,7 +453,7 @@ module SequenceServer
       end
 
       def holding_job?(job_id)
-        state[:held].any? { |item| item[:kind] == :job && item[:path] == File.join(lock_root, "#{job_id}.lock") }
+        state[:held].any? { |item| item[:kind] == :job && item[:path] == job_lock_path(job_id) }
       end
 
       # Call while holding the job lock; return the verified open descriptor so
@@ -464,6 +486,12 @@ module SequenceServer
       end
 
       private
+
+      # Standalone XML imports may have legacy, multi-segment identifiers.
+      def job_lock_path(job_id)
+        name = managed? ? Consistency.uuid!(job_id) : Digest::SHA256.hexdigest(job_id)
+        File.join(lock_root, "#{name}.lock")
+      end
 
       def absolute_root!(path)
         unless path.is_a?(String) && path.start_with?('/') && !path.include?("\0")

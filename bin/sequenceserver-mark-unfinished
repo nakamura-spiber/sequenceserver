@@ -2,4 +2,6 @@
 # frozen_string_literal: true
 
 require 'sequenceserver/mark_unfinished'
+# This command is part of the managed worker's startup protocol.
+SequenceServer::Consistency.store = SequenceServer::Consistency::Store.new
 exit SequenceServer::MarkUnfinished.run(ARGV)

@@ -18,9 +18,9 @@ RSpec.describe 'native production search and reports' do
     @store = SequenceServer::Consistency::Store.new(
       control_root: @control, lock_root: File.join(@root, 'locks')
     )
-    SequenceServer::Consistency.store = @store
     SequenceServer.init(database_dir: File.join(__dir__, 'database/v5/sample'),
-                        num_threads: 1, job_lifetime: 'Infinity')
+                        job_mode: 'managed', num_threads: 1, job_lifetime: 'Infinity')
+    SequenceServer::Consistency.store = @store
     File.write(File.join(@control, 'admission.lock'), '')
     File.write(File.join(@control, 'admission'), 'open')
     @database = SequenceServer::Database.all.find { |db| db.type == 'protein' }

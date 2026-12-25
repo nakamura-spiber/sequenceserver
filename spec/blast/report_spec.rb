@@ -24,7 +24,9 @@ module SequenceServer
     let(:report) { BLAST::Report.new(job) }
     let(:keys_to_ignore) { %w[querydb submitted_at imported_xml seqserv_version cloud_sharing_enabled] }
 
-    it 'refuses to regenerate a legacy archive without original release metadata' do
+    it 'refuses to regenerate a managed legacy archive without original release metadata' do
+      store = Consistency::Store.new(control_root: DOTDIR, lock_root: DOTDIR)
+      allow(Consistency).to receive(:store).and_return(store)
       expect(SequenceServer).not_to receive(:sys)
       expect { BLAST::Formatter.new(job, 'xml') }
         .to raise_error(ArtifactAccess::Unavailable)

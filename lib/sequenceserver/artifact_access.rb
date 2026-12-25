@@ -65,6 +65,8 @@ module SequenceServer
     end
 
     def self.ensure_generation!(job)
+      return true unless Consistency.managed?
+
       submission = Consistency.store.read_json(
         File.join(job.dir, Consistency::SUBMISSION_FILE), kind: :submission
       )

@@ -21,6 +21,12 @@ module SequenceServer
       # Validation happens before locking and creates no job directory.
       # Admission remains held through complete publication and enqueueing.
       def create(params)
+        return enqueue(BLAST::Job.new(params)) unless Consistency.managed?
+
+        create_managed(params)
+      end
+
+      def create_managed(params)
         BLAST::Job.validate_params!(params)
         store = Consistency.store
         store.with_admission do
@@ -39,6 +45,7 @@ module SequenceServer
       rescue Consistency::LockTimeout, Consistency::InvalidRecord, Errno::ENOENT, Errno::EACCES
         raise Consistency::AdmissionClosed, 'The search environment is not accepting searches. Your search was not submitted.'
       end
+      private :create_managed
 
       def production_creation?
         Thread.current[:sequenceserver_production_creation] == true
@@ -61,6 +68,7 @@ module SequenceServer
 
         job_file = File.join(DOTDIR, id, 'job.yaml')
         return nil unless File.file?(job_file)
+        return if !Consistency.managed? && managed_directory?(id)
 
         bytes = File.open(job_file, File::RDONLY | File::NOFOLLOW, &:read)
         job = YAML.safe_load(bytes, permitted_classes: serializable_classes)
@@ -76,6 +84,8 @@ module SequenceServer
       def delete(id)
         Consistency.uuid!(id)
         Consistency.store.with_job(id) do
+          return if !Consistency.managed? && managed_directory?(id)
+
           FileUtils.rm_r(File.join(DOTDIR, id)) if File.directory?(File.join(DOTDIR, id))
         end
       end
@@ -98,6 +108,12 @@ module SequenceServer
       end
 
       private
+
+      # Never apply standalone retention or sharing to a worker snapshot.
+      def managed_directory?(id)
+        path = File.join(DOTDIR, id, '.blast')
+        File.exist?(path) || File.symlink?(path)
+      end
 
       def pool
         @pool ||= Pool.new(SequenceServer.config[:num_jobs] || 1)
@@ -208,6 +224,8 @@ module SequenceServer
 
     def save
       Consistency.store.with_job(id) do
+        return Consistency.store.atomic_write(yfile, to_yaml) unless Consistency.managed?
+
         mkdir_p(File.join(dir, '.blast'), mode: 0o700)
         yaml = to_yaml
         yield yaml if block_given?
@@ -220,6 +238,8 @@ module SequenceServer
     # YAML is the authoritative persisted job outcome. A crash between the two
     # atomic replacements must be repairable without changing that outcome/time.
     def repair_run_state
+      return unless Consistency.managed?
+
       path = File.join(dir, Consistency::STATE_FILE)
       persisted = self.class.fetch(id)
       unless persisted && persisted.done? == done? &&

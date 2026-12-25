@@ -73,6 +73,11 @@ module SequenceServer
 
       # Initialise global configuration object from the above config hash.
       @config = Config.new(config)
+      Consistency.store = if @config[:job_mode] == 'managed'
+                            Consistency::Store.new
+                          else
+                            Consistency::Store.standalone(DOTDIR)
+                          end
 
       # When in development mode, cause SequenceServer to terminate if any
       # thread spawned by the main process raises an unhandled exception. In
@@ -97,6 +102,7 @@ module SequenceServer
       # Doesn't make sense to activate JobRemover when testing. It anyway
       # keeps stumbling on the mock test jobs that miss a few keys.
       unless environment == 'test'
+        Consistency.store.check_worker_files(logger) if Consistency.managed?
         @job_remover = JobRemover.new(@config[:job_lifetime])
       end
 
