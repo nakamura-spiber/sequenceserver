@@ -71,8 +71,8 @@ RSpec.describe 'merged sequence retrieval' do
   end
 
   it 'returns one exact sequence per requested id when native output repeats merged aliases' do
-    output = "N/A\tfirst\tfirst\tFirst title\tACDEFG\n" +
-             "N/A\tfirst\tfirst\tMerged title\tACDEFG\n" +
+    output = "N/A\tfirst\tfirst\tFirst title\tACDEFG\n" \
+             "N/A\tfirst\tfirst\tMerged title\tACDEFG\n" \
              "N/A\tsecond\tsecond\tSecond title\tHIKLMN\n"
     allow(SequenceServer).to receive(:sys).and_return([output, ''])
     retriever = SequenceServer::Sequence::Retriever.new(%w[first second], ['fixture'])
@@ -85,7 +85,7 @@ RSpec.describe 'merged sequence retrieval' do
   it 'retains explicit lcl report identifiers through generation and saved selection' do
     allow(SequenceServer).to receive(:sys).and_return(["N/A\tlcl|alpha\talpha\tOriginal title\tACDEFG\n", ''])
     retriever = SequenceServer::Sequence::Retriever.new(['lcl|alpha'], ['fixture'])
-    saved = retriever.sequences.map { |sequence| sequence.fasta + "\n" }.join
+    saved = retriever.sequences.map { |sequence| "#{sequence.fasta}\n" }.join
     expect(saved).to eq(">lcl|alpha Original title\nACDEFG\n")
     records = SequenceServer::MatchedFasta.select(StringIO.new(saved), ['lcl|alpha'])
     expect(records).to eq([{ id: 'lcl|alpha', title: 'Original title', value: 'ACDEFG' }])
@@ -96,5 +96,82 @@ RSpec.describe 'merged sequence retrieval' do
     allow(SequenceServer).to receive(:sys).and_return([output, ''])
     expect { SequenceServer::Sequence::Retriever.new(['first'], ['fixture']) }
       .to raise_error(SequenceServer::InputError) { |error| expect(error.more_info).to match(/unavailable or ambiguous/) }
+  end
+
+  it 'prefers exact matches and uses accession and GI tokens only as a fallback' do
+    output = "42\tref|abc|\tabc\tFirst\tAAA\nN/A\tz\tz\tSecond\tCCC\n"
+    allow(SequenceServer).to receive(:sys).and_return([output, ''])
+    ids = %w[ref|abc| gi|42|gb|abc| lcl|z ref|abc|]
+    sequences = SequenceServer::Sequence::Retriever.new(ids, ['fixture']).sequences
+    expect(sequences.map(&:id)).to eq(ids.uniq)
+    expect(sequences.map(&:value)).to eq(%w[AAA AAA CCC])
+    expect { SequenceServer::Sequence::Retriever.new(['gi|42|gb|z|'], ['fixture']) }
+      .to raise_error(SequenceServer::InputError)
+  end
+
+  it 'indexes each native identifier once, independent of the number of requested hits' do
+    ids = Array.new(250) { |i| "id_#{i}" }
+    output = ids.map { |id| "N/A\t#{id}\t#{id}\tTitle\tAAA\n" }.join
+    allow(SequenceServer).to receive(:sys).and_return([output, ''])
+    calls = 0
+    allow(SequenceServer::Sequence).to receive(:new).and_wrap_original do |original, *args|
+      original.call(*args).tap do |sequence|
+        allow(sequence).to receive(:id).and_wrap_original do |method|
+          calls += 1
+          method.call
+        end
+      end
+    end
+    results = SequenceServer::Sequence::Retriever.new(ids.reverse, ['fixture']).sequences
+    expect(results.map(&:seqid)).to eq(ids.reverse)
+    expect(calls).to be <= ids.size
+  end
+end
+
+RSpec.describe 'Selecting hits before a complete FASTA exists' do
+  let(:job) { double(id: SecureRandom.uuid, dir: @dir, databases: [double(id: 'fixture')]) }
+  let(:path) { File.join(@dir, 'sequenceserver-matched_fasta_report.fa') }
+  let(:retriever) { SequenceServer::Sequence::Retriever }
+
+  around do |example|
+    Dir.mktmpdir do |dir|
+      @dir = dir
+      example.run
+    end
+  end
+
+  before do
+    allow(SequenceServer::ArtifactAccess).to receive(:ensure_generation!).with(job).and_return(true)
+    hits = ['good', 'bad id', 'ambiguous'].map { |id| double(id: id) }
+    report = double(done?: true, queries: [double(hits: hits)])
+    allow(SequenceServer::BLAST::Report).to receive(:new).with(job).and_return(report)
+  end
+
+  it 'retrieves only the selected hit and never publishes a partial cache' do
+    sequence = SequenceServer::Sequence.new(nil, 'good', 'good', 'Example', 'AAA')
+    expect(retriever).to receive(:new).with(['good'], ['fixture']).and_return(double(sequences: [sequence]))
+    expect(SequenceServer::MatchedFasta.records(job, ['good'])).to eq([sequence.info])
+    expect(File).not_to exist(path)
+  end
+
+  it 'refuses IDs outside the report before invoking the retriever' do
+    expect(retriever).not_to receive(:new)
+    expect { SequenceServer::MatchedFasta.records(job, ['absent']) }
+      .to raise_error(SequenceServer::ArtifactAccess::Unavailable)
+  end
+
+  it 'reports an incomplete batch and leaves the complete artifact absent' do
+    allow(retriever).to receive(:new).and_raise(SequenceServer::InputError, 'ambiguous')
+    expect { SequenceServer::MatchedFasta.open(job) }
+      .to raise_error(SequenceServer::ArtifactAccess::Unavailable, /individual hits/)
+    expect(File).not_to exist(path)
+  end
+
+  it 'checks the release before any selection or generation against the active databases' do
+    allow(SequenceServer::ArtifactAccess).to receive(:ensure_generation!)
+      .and_raise(SequenceServer::ArtifactAccess::Unavailable)
+    expect(retriever).not_to receive(:new)
+    expect { SequenceServer::MatchedFasta.records(job, ['good']) }
+      .to raise_error(SequenceServer::ArtifactAccess::Unavailable)
   end
 end

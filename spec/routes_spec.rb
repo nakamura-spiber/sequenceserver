@@ -127,13 +127,34 @@ module SequenceServer
         )
       end
 
-      it 'requires a saved job identity instead of accepting arbitrary database ids' do
+      it 'requires a saved job identity in managed mode instead of accepting arbitrary database ids' do
+        allow(Consistency).to receive(:store).and_return(Consistency::Store.new)
+        expect(Sequence::Retriever).not_to receive(:new)
         post '/get_sequence', {
           '_csrf' => @csrf_token,
           'sequence_ids' => 'contig1',
           'database_ids' => Database.first.id.to_s
         }
         expect(last_response.status).to eq(404)
+      end
+
+      it 'accepts upstream requests by database ID in standalone mode' do
+        database = Database.first.id.to_s
+        allow(SequenceServer).to receive(:sys).and_return(["N/A\tcontig1\tcontig1\tExample\tAAA\n", ''])
+        get '/get_sequence/', sequence_ids: 'contig1', database_ids: database
+        expect(last_response.status).to eq(200)
+        expect(JSON.parse(last_response.body)['sequences'].first['id']).to eq('contig1')
+        post '/get_sequence', _csrf: @csrf_token, sequence_ids: 'contig1', database_ids: database
+        expect(last_response.status).to eq(200)
+        expect(last_response.body).to eq(">contig1 Example\nAAA\n")
+      end
+
+      it 'rejects incomplete standalone requests without invoking the retriever' do
+        expect(Sequence::Retriever).not_to receive(:new)
+        post '/get_sequence', _csrf: @csrf_token, database_ids: Database.first.id
+        expect(last_response.status).to eq(422)
+        get '/get_sequence/', sequence_ids: 'contig1'
+        expect(last_response.status).to eq(422)
       end
 
       it 'rejects unknown job identities before any sequence lookup' do

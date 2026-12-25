@@ -1,4 +1,5 @@
 require 'forwardable'
+require 'sequenceserver/sequence_index'
 
 # Define Sequence class.
 module SequenceServer
@@ -175,12 +176,15 @@ module SequenceServer
         end
       end
 
-      def initialize(sequence_ids, database_ids, in_file = false)
+      def initialize(sequence_ids, database_ids, in_file = false, normalize: true)
         @sequence_ids = Array sequence_ids
         @database_ids = Array database_ids
         @in_file = in_file
+        @normalize = normalize
 
         validate && create_entry_batch_file && run
+      ensure
+        @batch_file&.close!
       end
 
       attr_reader :sequence_ids, :database_ids, :in_file, :sequences
@@ -208,8 +212,7 @@ module SequenceServer
           Sequence.new(*line.chomp.split('	'))
         end
 
-        @batch_file.unlink
-        normalize_requested_sequences!
+        normalize_requested_sequences! if @normalize
         extend(IO) && write if in_file
       end
 
@@ -257,33 +260,17 @@ module SequenceServer
       end
 
       def normalize_requested_sequences!
-        @sequences = sequence_ids.uniq.map do |requested|
-          exact = @sequences.select { |sequence|
-            [sequence.id, sequence.seqid, sequence.accession, sequence.gi].compact
-              .include?(requested.sub(/\Alcl\|/, ''))
-          }
-          if exact.empty?
-            requested_tokens = requested.split('|') - %w[gi gb ref sp tr lcl gnl emb dbj pir prf]
-            exact = @sequences.select { |sequence|
-              ([sequence.accession, sequence.gi].compact & requested_tokens).any?
-            }
-          end
-          if exact.empty? || exact.map(&:value).uniq.length != 1
-            raise InputError, 'One or more requested sequences are unavailable or ambiguous.'
-          end
-          original = exact.first
-          normalized = Sequence.new(nil, requested, original.accession, original.title, original.value)
-          # Native parsing removes lcl| for alias matching, but saved artifacts
-          # must retain the exact identifier the report and selection API use.
-          normalized.seqid = requested
-          normalized
-        end
+        index = SequenceIndex.new(@sequences)
+        @sequences = sequence_ids.uniq.map { |requested| index.resolve(requested) }
       end
 
       def error_msgs
-        []
+        return [] if @normalize || sequences.length == sequence_ids.length
+
+        [['Unexpected number of sequences',
+          "Requested #{sequence_ids.length} sequence(s) from #{database_titles.join(', ')}. " \
+          "Found #{sequences.length}. Check the identifiers before using these results."]]
       end
-      # rubocop:enable Metrics/MethodLength
     end
   end
 end

@@ -5,8 +5,8 @@ module SequenceServer
   # the current database or invoke tools; the opened inode survives unlink.
   module ArtifactAccess
     class Unavailable < StandardError
-      def initialize
-        super('The saved results for this job are not available. Contact the administrator.')
+      def initialize(message = 'The saved results for this job are not available. Contact the administrator.')
+        super(message)
       end
 
       def http_status

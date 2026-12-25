@@ -8,6 +8,7 @@ require 'sequenceserver/blast/tasks'
 require 'sequenceserver/report'
 require 'sequenceserver/database'
 require 'sequenceserver/sequence'
+require 'sequenceserver/sequence_routes'
 require 'sequenceserver/artifact_access'
 require 'sequenceserver/matched_fasta'
 require 'sequenceserver/report_routes'
@@ -143,52 +144,22 @@ module SequenceServer
 
       erb :report, layout: settings.layout
     end
-    # @params sequence_ids: whitespace separated list of sequence ids to
-    # retrieve
-    # @params database_ids: whitespace separated list of database ids to
-    # retrieve the sequence from.
-    # @params download: whether to return raw response or initiate file
-    # download
-    #
-    # Use whitespace to separate entries in sequence_ids (all other chars exist
-    # in identifiers) and retreival_databases (we don't allow whitespace in a
-    # database's name, so it's safe).
+
+    helpers SequenceRoutes
+
     get '/get_sequence/' do
-      job = Job.fetch(params[:job_id])
-      halt 404, { error: 'Job not found' }.to_json unless job
-      halt 409, { error: 'The search is not finished' }.to_json unless job.done?
-      ids = params[:sequence_ids].to_s.split(',').uniq
-      halt 400, { error: 'No sequence ids provided' }.to_json if ids.empty?
-      Consistency.store.with_job(job.id, timeout: 30) do
-        job.raise!
-        records = MatchedFasta.select(MatchedFasta.open(job), ids)
-        content_type :json
-        { error_msgs: [], sequences: records }.to_json
-      end
+      content_type :json
+      sequence_response
     end
 
     post '/get_sequence' do
-      job = Job.fetch(params[:job_id])
-      halt 404, { error: 'Job not found' }.to_json unless job
-      halt 409, { error: 'The search is not finished' }.to_json unless job.done?
-      ids = params[:sequence_ids].to_s.split(',').uniq
-      halt 400, { error: 'No sequence ids provided' }.to_json if ids.empty?
-      Consistency.store.with_job(job.id, timeout: 30) do
-        job.raise!
-        records = MatchedFasta.select(MatchedFasta.open(job), ids)
-        basename = ids.length == 1 ? ids.first.gsub(/[^a-zA-Z0-9_.-]/, '_') : "#{ids.length}_hits"
-        headers 'Content-Disposition' => "attachment; filename=\"sequenceserver-#{basename}.fa\""
-        content_type :fasta
-        MatchedFasta.fasta(records)
-      end
+      sequence_response
     end
 
     # Download BLAST report in various formats.
     get '/download/:jid.:type' do |jid, type|
       halt 404, { error: 'Unsupported report type' }.to_json unless Consistency::REQUIRED_REPORTS.include?(type)
-      job = Job.fetch(jid)
-      halt 404, { error: 'Job not found' }.to_json if job.nil?
-      halt 409, { error: 'The search is not finished' }.to_json unless job.done?
+      job = finished_job(jid)
       Consistency.store.with_job(job.id, timeout: 30) do
         job.raise!
         download_report(job, type)
