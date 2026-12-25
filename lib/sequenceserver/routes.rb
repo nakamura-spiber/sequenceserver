@@ -362,15 +362,15 @@ module SequenceServer
       end
 
       def css_asset_path
-        File.join(settings.asset_prefix, 'css', 'app.min.css') + '?v=' + (build_revision || SequenceServer::VERSION)
+        asset_path('css/app.min.css')
       end
 
       def asset_path(file)
-        File.join(settings.asset_prefix, file) + '?v=' + (build_revision || SequenceServer::VERSION)
+        "#{File.join(asset_prefix, file)}?v=#{build_revision || SequenceServer::VERSION}"
       end
 
       def asset_prefix
-        settings.asset_prefix
+        [settings.asset_prefix, root_path_prefix].find { |prefix| !prefix.empty? } || request.script_name
       end
     end
 
