@@ -456,18 +456,19 @@ module SequenceServer
         state[:held].any? { |item| item[:kind] == :job && item[:path] == job_lock_path(job_id) }
       end
 
+      # A warning needs only the size. Do not read a potentially huge file
+      # just to decide whether to offer the user a download.
+      def artifact_size(job_dir, readiness, type)
+        stat = File.lstat(locked_artifact_path(job_dir, readiness, type))
+        fail InvalidRecord, 'artifact is not a regular file' unless stat.file?
+
+        stat.size
+      end
+
       # Call while holding the job lock; return the verified open descriptor so
       # streaming can continue after unlock and even after an unlink.
       def open_artifact(job_dir, readiness, type)
-        Consistency.validate_readiness(readiness)
-        id = File.basename(File.expand_path(job_dir))
-        unless id == readiness['job_id'] && holding_job?(id)
-          raise InvalidRecord, 'artifact job identity or lock mismatch'
-        end
-        entry = readiness['artifacts'][type]
-        raise InvalidRecord, 'artifact unavailable' unless entry
-
-        path = safe_artifact_path(job_dir, entry['path'])
+        path = locked_artifact_path(job_dir, readiness, type)
         file = File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK)
         begin
           raise InvalidRecord, 'artifact is not a regular file' unless file.stat.file?
@@ -475,7 +476,8 @@ module SequenceServer
           digest = Digest::SHA256.new
           buffer = ''.b
           digest.update(buffer) while file.read(64 * 1024, buffer)
-          raise InvalidRecord, 'artifact checksum mismatch' unless digest.hexdigest == entry['sha256']
+          expected = readiness['artifacts'][type]['sha256']
+          fail InvalidRecord, 'artifact checksum mismatch' unless digest.hexdigest == expected
 
           file.rewind
           file
@@ -486,6 +488,19 @@ module SequenceServer
       end
 
       private
+
+      def locked_artifact_path(job_dir, readiness, type)
+        Consistency.validate_readiness(readiness)
+        id = File.basename(File.expand_path(job_dir))
+        unless id == readiness['job_id'] && holding_job?(id)
+          fail InvalidRecord, 'artifact job identity or lock mismatch'
+        end
+
+        entry = readiness['artifacts'][type]
+        fail InvalidRecord, 'artifact unavailable' unless entry
+
+        safe_artifact_path(job_dir, entry['path'])
+      end
 
       # Standalone XML imports may have legacy, multi-segment identifiers.
       def job_lock_path(job_id)

@@ -10,6 +10,7 @@ require 'sequenceserver/database'
 require 'sequenceserver/sequence'
 require 'sequenceserver/artifact_access'
 require 'sequenceserver/matched_fasta'
+require 'sequenceserver/report_routes'
 require 'rack/csrf'
 
 module SequenceServer
@@ -45,8 +46,7 @@ module SequenceServer
     # http://www.sinatrarb.com/intro.html#Mime%20Types
     configure do
       mime_type :fasta, 'text/fasta'
-      mime_type :xml,   'text/xml'
-      mime_type :tsv,   'text/tsv'
+      mime_type :fa, 'text/fasta'
     end
 
     configure do
@@ -128,14 +128,7 @@ module SequenceServer
       begin
         Consistency.store.with_job(job.id, timeout: 0) do
           job.raise!
-          serve_saved_artifact(job, 'json', inline: true)
-          ArtifactAccess.ensure_generation!(job)
-          report = BLAST::Report.new(job)
-          halt 202 unless report.done?
-          if display_large_result_warning?(report.xml_file_size)
-            halt 200, large_result_warning_payload(jid).to_json
-          end
-          report.to_json
+          report_json(job)
         end
       rescue Consistency::LockTimeout
         halt 202
@@ -192,47 +185,23 @@ module SequenceServer
 
     # Download BLAST report in various formats.
     get '/download/:jid.:type' do |jid, type|
-      halt 404, { error: 'Unsupported report type' }.to_json unless %w[json xml std_tsv full_tsv pairwise matched_fasta].include?(type)
+      halt 404, { error: 'Unsupported report type' }.to_json unless Consistency::REQUIRED_REPORTS.include?(type)
       job = Job.fetch(jid)
       halt 404, { error: 'Job not found' }.to_json if job.nil?
       halt 409, { error: 'The search is not finished' }.to_json unless job.done?
       Consistency.store.with_job(job.id, timeout: 30) do
         job.raise!
-        serve_saved_artifact(job, type)
-        ArtifactAccess.ensure_generation!(job)
-        if type == 'matched_fasta'
-          file = MatchedFasta.open(job)
-          halt 200, { 'Content-Type' => 'text/fasta', 'Content-Length' => file.size.to_s,
-                      'Content-Disposition' => 'attachment; filename="sequenceserver-matched.fa"' },
-               ArtifactAccess::FileBody.new(file)
-        end
-        if type == 'json'
-          report = BLAST::Report.new(job)
-          halt 202 unless report.done?
-          content_type :json
-          report.to_json
-        else
-          out = BLAST::Formatter.new(job, type)
-          file = File.open(out.filepath, 'rb')
-          halt 200, { 'Content-Type' => Rack::Mime.mime_type(File.extname(out.filename), 'application/octet-stream'),
-                      'Content-Length' => file.size.to_s,
-                      'Content-Disposition' => 'attachment; filename="' + out.filename + '"' },
-               ArtifactAccess::FileBody.new(file)
-        end
+        download_report(job, type)
       end
     end
 
-    error Consistency::AdmissionClosed, Consistency::LockTimeout do
-      status 503
-      headers 'Retry-After' => '5'
-      message = 'The search environment is not accepting searches. Your search was not submitted.'
-      if request.env['HTTP_ACCEPT'].to_s.include?('text/html')
-        content_type :html
-        "<p>#{message}</p>"
-      else
-        content_type :json
-        { title: 'Search environment unavailable', message: message }.to_json
-      end
+    error Consistency::AdmissionClosed do
+      unavailable_response('Search environment unavailable',
+                           'The search environment is not accepting searches. Your search was not submitted.')
+    end
+
+    error Consistency::LockTimeout do
+      unavailable_response('Results busy', 'These results are busy. Please try again in a few seconds.')
     end
 
     # Catches any exception raised within the app and returns JSON
@@ -314,40 +283,19 @@ module SequenceServer
       end
     end
 
-    def display_large_result_warning?(xml_file_size)
-      threshold = SequenceServer.config[:large_result_warning_threshold].to_i
-      return false unless threshold.positive?
-
-      return false if params[:bypass_file_size_warning] == 'true'
-
-      xml_file_size > threshold
-    end
-
-    def large_result_warning_payload(jid)
-      {
-        user_warning: 'LARGE_RESULT',
-        download_links: [
-          { name: 'Standard Tabular Report', url: "download/#{jid}.std_tsv" },
-          { name: 'Full Tabular Report', url: "/download/#{jid}.full_tsv" },
-          { name: 'Results in XML', url: "/download/#{jid}.xml" },
-          { name: 'Pairwise', url: "/download/#{jid}.pairwise" },
-        ]
-      }
-    end
+    helpers ReportRoutes
 
     helpers do
-      def serve_saved_artifact(job, type, inline: false)
-        record = ArtifactAccess.readiness(job)
-        return unless record
-
-        file = ArtifactAccess.open_ready(job, record, type)
-        mime = { 'json' => 'application/json', 'xml' => 'application/xml',
-                 'matched_fasta' => 'text/fasta' }.fetch(type, 'text/plain')
-        response_headers = { 'Content-Type' => mime, 'Content-Length' => file.size.to_s }
-        unless inline
-          response_headers['Content-Disposition'] = 'attachment; filename="sequenceserver-' + type + '"'
+      def unavailable_response(title, message)
+        status 503
+        headers 'Retry-After' => '5'
+        if request.env['HTTP_ACCEPT'].to_s.include?('text/html')
+          content_type :html
+          "<p>#{message}</p>"
+        else
+          content_type :json
+          { title: title, message: message }.to_json
         end
-        halt 200, response_headers, ArtifactAccess::FileBody.new(file)
       end
 
       def root_path_prefix

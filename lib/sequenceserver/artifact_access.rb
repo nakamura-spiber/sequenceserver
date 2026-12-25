@@ -64,6 +64,12 @@ module SequenceServer
       raise Unavailable
     end
 
+    def self.saved_xml_size(job, record)
+      Consistency.store.artifact_size(job.dir, record, 'xml')
+    rescue Consistency::InvalidRecord, SystemCallError
+      raise Unavailable
+    end
+
     def self.ensure_generation!(job)
       return true unless Consistency.managed?
 

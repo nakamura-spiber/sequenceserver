@@ -12,6 +12,10 @@ module SequenceServer
     class Formatter
       class << self
         alias run new
+
+        def filename(type)
+          "sequenceserver-#{type}_report.#{OUTFMT.fetch(type)[1]}"
+        end
       end
 
       extend Forwardable
@@ -37,7 +41,7 @@ module SequenceServer
       end
 
       def filename
-        @filename ||= "sequenceserver-#{type}_report.#{mime}"
+        @filename ||= self.class.filename(type)
       end
 
       def read_file
