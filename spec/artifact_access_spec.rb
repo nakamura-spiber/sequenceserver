@@ -10,7 +10,7 @@ RSpec.describe SequenceServer::ArtifactAccess do
   let(:release) { 'fixture:test:aaaaaaaaaaaaaaaa' }
 
   around do |example|
-    Dir.mktmpdir do |root|
+    Dir.mktmpdir('artifact-access-', File.realpath(Dir.tmpdir)) do |root|
       @root = root
       @job = Struct.new(:id, :dir).new(id, File.join(root, id))
       FileUtils.mkdir_p([@job.dir, File.join(@job.dir, '.blast'), File.join(root, 'control'), File.join(root, 'locks')])

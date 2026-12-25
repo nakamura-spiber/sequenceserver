@@ -28,7 +28,7 @@ RSpec.describe SequenceServer::MatchedFasta do
   end
 
   it 'reads a ready legacy FASTA with no current session map or database methods available' do
-    Dir.mktmpdir do |root|
+    Dir.mktmpdir('matched-fasta-', File.realpath(Dir.tmpdir)) do |root|
       contract = SequenceServer::Consistency
       original = contract.store
       FileUtils.mkdir_p([File.join(root, 'control'), File.join(root, 'locks')])
