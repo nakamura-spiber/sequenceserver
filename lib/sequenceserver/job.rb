@@ -103,11 +103,24 @@ module SequenceServer
       end
 
       def enqueue(job)
-        pool.queue { job.run }
+        pool.queue do
+          job.run
+        rescue StandardError
+          recover_worker_failure(job)
+        end
         job
       end
 
       private
+
+      # Re-read durable state in case only the final state.json write failed.
+      # A second error must not terminate the pool's worker or expose job data.
+      def recover_worker_failure(job)
+        job.mark_unfinished!(timeout: 0)
+        SequenceServer.logger.warn('A job raised an exception. Its saved outcome has been reconciled.')
+      rescue StandardError
+        SequenceServer.logger.warn('A job could not be updated and needs recovery.')
+      end
 
       # Never apply standalone retention or sharing to a worker snapshot.
       def managed_directory?(id)
@@ -210,8 +223,8 @@ module SequenceServer
     end
 
     # Used by the startup marker, never changes stderr or a finished job.
-    def mark_unfinished!
-      Consistency.store.with_job(id) do
+    def mark_unfinished!(timeout: 30)
+      Consistency.store.with_job(id, timeout: timeout) do
         persisted = self.class.fetch(id)
         raise Consistency::InvalidRecord, 'missing persisted job' unless persisted
 
